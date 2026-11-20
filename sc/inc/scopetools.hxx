@@ -34,6 +34,28 @@ public:
     ~AutoCalcSwitch();
 };
 
+/**
+ * For a run of structural changes (deleting many separate spans of rows): the
+ * formula cells stop listening once at the start and start again once at the
+ * end, instead of every change ending and restarting the listening of all the
+ * formulas it moves. Automatic calculation is off meanwhile, as no formula
+ * may be interpreted while nothing listens.
+ */
+class SC_DLLPUBLIC ListeningPause
+{
+    ScDocument& mrDoc;
+    AutoCalcSwitch maAutoCalc;
+    bool mbActive;
+
+    ListeningPause(ListeningPause const&) = delete;
+    ListeningPause& operator=(ListeningPause const&) = delete;
+
+public:
+    /// @param bPause false makes the guard do nothing (a single change gains nothing from it).
+    ListeningPause(ScDocument& rDoc, bool bPause);
+    ~ListeningPause();
+};
+
 class ExpandRefsSwitch
 {
     ScDocument& mrDoc;

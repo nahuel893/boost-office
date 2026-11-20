@@ -1,0 +1,108 @@
+# -*- tab-width: 4; indent-tabs-mode: nil; py-indent-offset: 4 -*-
+#
+# This file is part of the LibreOffice project.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+#
+"""Deleting the rows a filter shows finishes in seconds on a sheet full of formulas.
+
+Filtered rows are separate spans. Each span was deleted on its own, and every deletion ended and restarted the
+listening of all the formulas below it, so deleting some 300 filtered rows froze Calc for minutes.
+"""
+import time
+
+from uitest.framework import UITestCase
+from com.sun.star.sheet import TableFilterField
+from com.sun.star.sheet.FilterOperator import EQUAL
+
+ROWS = 20000  # data rows, under one header row
+LOOKUPS = 2000  # VLOOKUP formulas on a second sheet that read the table
+LIMIT = 15  # seconds; the old code took 35 s here and a quarter of an hour on a big workbook
+
+
+def rejected(i):
+    return i % 60 == 10
+
+
+class DeleteFilteredRows(UITestCase):
+
+    def check_dependents_follow(self, document, row, key):
+        """Editing a value reaches the formulas that read it: on its row, through a range, and on the other sheet.
+
+        The edit is undone, so the deletion is again the last step of the undo stack.
+        """
+        sheet, lookup = document.Sheets.getByIndex(0), document.Sheets.getByIndex(1)
+        total = lookup.getCellByPosition(2, 0).getValue()
+        old = sheet.getCellByPosition(1, row).getValue()
+        sheet.getCellByPosition(1, row).setValue(old + 1000)
+        self.assertEqual((old + 1000) * 2, sheet.getCellByPosition(2, row).getValue())
+        self.assertEqual(old + 1000, sheet.getCellByPosition(3, row).getValue())
+        self.assertEqual(old + 1000, lookup.getCellByPosition(1, key // 10).getValue())
+        self.assertEqual(total + 1000, lookup.getCellByPosition(2, 0).getValue())
+        document.UndoManager.undo()
+        self.assertEqual(old, sheet.getCellByPosition(1, row).getValue())
+        self.assertEqual(total, lookup.getCellByPosition(2, 0).getValue())
+
+    def test_delete_filtered_rows(self):
+        with self.ui_test.create_doc_in_start_center("calc") as document:
+            sheet = document.Sheets.getByIndex(0)
+            header = ("Key", "Value", "Double", "Found", "Reason")
+            values = tuple((float(i), i * 3.0) for i in range(ROWS))
+            sheet.getCellRangeByPosition(0, 0, 4, 0).setDataArray((header,))
+            sheet.getCellRangeByPosition(0, 1, 1, ROWS).setDataArray(values)
+            sheet.getCellRangeByPosition(2, 1, 3, ROWS).setFormulaArray(tuple(
+                ("=B%d*2" % r, "=VLOOKUP(A%d;$A$2:$B$%d;2;0)" % (r, ROWS + 1)) for r in range(2, ROWS + 2)))
+            sheet.getCellRangeByPosition(4, 1, 4, ROWS).setDataArray(tuple(
+                ("nostock" if rejected(i) else "ok",) for i in range(ROWS)))
+            document.Sheets.insertNewByName("Lookup", 1)
+            lookup = document.Sheets.getByIndex(1)
+            lookup.getCellRangeByPosition(0, 0, 1, LOOKUPS - 1).setFormulaArray(tuple(
+                (str(i * 10), "=VLOOKUP(A%d;$Sheet1.$A$2:$B$%d;2;0)" % (i + 1, ROWS + 1)) for i in range(LOOKUPS)))
+            lookup.getCellByPosition(2, 0).setFormula("=SUM($Sheet1.$B$2:$B$%d)" % (ROWS + 1))
+            before = sheet.getCellRangeByPosition(0, 0, 4, ROWS).getDataArray()
+
+            table = sheet.getCellRangeByPosition(0, 0, 4, ROWS)
+            descriptor = table.createFilterDescriptor(True)
+            descriptor.ContainsHeader = True
+            field = TableFilterField()
+            field.Field, field.Operator, field.IsNumeric, field.StringValue = 4, EQUAL, False, "nostock"
+            descriptor.setFilterFields((field,))
+            table.filter(descriptor)
+            document.CurrentController.select(sheet.getCellRangeByPosition(0, 1, sheet.Columns.Count - 1, ROWS))
+
+            start = time.monotonic()
+            self.xUITest.executeCommand(".uno:DeleteRows")
+            sheet.getCellByPosition(0, 0).getString()  # waits for the command to finish
+            elapsed = time.monotonic() - start
+            print("Delete filtered rows: %.1f s" % elapsed)
+
+            kept = [i for i in range(ROWS) if not rejected(i)]
+            expected = (header,) + tuple((float(i), i * 3.0, i * 6.0, i * 3.0, "ok") for i in kept)
+            self.assertEqual(expected, sheet.getCellRangeByPosition(0, 0, 4, len(kept)).getDataArray())
+            self.assertEqual("", sheet.getCellByPosition(0, len(kept) + 1).getString())
+            self.assertEqual(sum(i * 3.0 for i in kept), lookup.getCellByPosition(2, 0).getValue())
+            self.assertEqual(60.0, lookup.getCellByPosition(1, 2).getValue())  # key 20 is still there
+            self.assertNotEqual(0, lookup.getCellByPosition(1, 1).getError())  # key 10 was deleted
+            self.assertEqual("=B%d*2" % (len(kept) + 1), sheet.getCellByPosition(2, len(kept)).getFormula())
+            for key in (0, 5000, ROWS - 20):  # above the first deleted row, in the middle, the last row
+                self.check_dependents_follow(document, kept.index(key) + 1, key)
+            self.assertLess(elapsed, LIMIT, "Deleting the filtered rows took %.1f s" % elapsed)
+
+            # One undo step gives everything back, and one redo step deletes the rows again.
+            self.xUITest.executeCommand(".uno:Undo")
+            self.assertEqual(before, sheet.getCellRangeByPosition(0, 0, 4, ROWS).getDataArray())
+            self.assertEqual(30.0, lookup.getCellByPosition(1, 1).getValue())
+            self.xUITest.executeCommand(".uno:Redo")
+            self.assertEqual(expected, sheet.getCellRangeByPosition(0, 0, 4, len(kept)).getDataArray())
+            self.assertNotEqual(0, lookup.getCellByPosition(1, 1).getError())
+            self.check_dependents_follow(document, kept.index(5000) + 1, 5000)
+
+            # After the undo the formulas still follow their sources, on the rows that came back too.
+            self.xUITest.executeCommand(".uno:Undo")
+            self.assertEqual(before, sheet.getCellRangeByPosition(0, 0, 4, ROWS).getDataArray())
+            for key in (0, 10, ROWS - 10):
+                self.check_dependents_follow(document, key + 1, key)
+
+# vim: set shiftwidth=4 softtabstop=4 expandtab:

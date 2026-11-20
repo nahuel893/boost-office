@@ -47,6 +47,7 @@
 #include <chgtrack.hxx>
 #include <transobj.hxx>
 #include <refundo.hxx>
+#include <scopetools.hxx>
 #include <undoolk.hxx>
 #include <clipparam.hxx>
 #include <tokenarray.hxx>
@@ -779,25 +780,29 @@ void ScUndoDeleteMulti::Undo()
     ScDocument& rDoc = rDocShell.GetDocument();
 
     // reverse delete -> forward insert
-    for (const auto& rSpan : maSpans)
     {
-        SCCOLROW nStart = rSpan.mnStart;
-        SCCOLROW nEnd = rSpan.mnEnd;
-        if (mbRows)
-            rDoc.InsertRow( 0,nTab, rDoc.MaxCol(),nTab, nStart,static_cast<SCSIZE>(nEnd-nStart+1) );
-        else
-            rDoc.InsertCol( 0,nTab, rDoc.MaxRow(),nTab, static_cast<SCCOL>(nStart), static_cast<SCSIZE>(nEnd-nStart+1) );
-    }
+        sc::ListeningPause aListeningPause(rDoc, maSpans.size() > 1);
+        for (const auto& rSpan : maSpans)
+        {
+            SCCOLROW nStart = rSpan.mnStart;
+            SCCOLROW nEnd = rSpan.mnEnd;
+            if (mbRows)
+                rDoc.InsertRow( 0,nTab, rDoc.MaxCol(),nTab, nStart,static_cast<SCSIZE>(nEnd-nStart+1) );
+            else
+                rDoc.InsertCol( 0,nTab, rDoc.MaxRow(),nTab, static_cast<SCCOL>(nStart), static_cast<SCSIZE>(nEnd-nStart+1) );
+        }
 
-    for (const auto& rSpan : maSpans)
-    {
-        SCCOLROW nStart = rSpan.mnStart;
-        SCCOLROW nEnd = rSpan.mnEnd;
-        if (mbRows)
-            pRefUndoDoc->CopyToDocument(0, nStart, nTab, rDoc.MaxCol(), nEnd, nTab, InsertDeleteFlags::ALL, false, rDoc);
-        else
-            pRefUndoDoc->CopyToDocument(static_cast<SCCOL>(nStart),0,nTab,
-                    static_cast<SCCOL>(nEnd), rDoc.MaxRow(), nTab, InsertDeleteFlags::ALL, false, rDoc);
+        // Still under the pause: each copy would restart the listening of the formula groups it touches.
+        for (const auto& rSpan : maSpans)
+        {
+            SCCOLROW nStart = rSpan.mnStart;
+            SCCOLROW nEnd = rSpan.mnEnd;
+            if (mbRows)
+                pRefUndoDoc->CopyToDocument(0, nStart, nTab, rDoc.MaxCol(), nEnd, nTab, InsertDeleteFlags::ALL, false, rDoc);
+            else
+                pRefUndoDoc->CopyToDocument(static_cast<SCCOL>(nStart),0,nTab,
+                        static_cast<SCCOL>(nEnd), rDoc.MaxRow(), nTab, InsertDeleteFlags::ALL, false, rDoc);
+        }
     }
 
     ScChangeTrack* pChangeTrack = rDoc.GetChangeTrack();
@@ -822,14 +827,17 @@ void ScUndoDeleteMulti::Redo()
 
     // reverse delete
     std::vector<sc::ColRowSpan>::const_reverse_iterator ri = maSpans.rbegin(), riEnd = maSpans.rend();
-    for (; ri != riEnd; ++ri)
     {
-        SCCOLROW nEnd = ri->mnEnd;
-        SCCOLROW nStart = ri->mnStart;
-        if (mbRows)
-            rDoc.DeleteRow( 0,nTab, rDoc.MaxCol(),nTab, nStart,static_cast<SCSIZE>(nEnd-nStart+1) );
-        else
-            rDoc.DeleteCol( 0,nTab, rDoc.MaxRow(),nTab, static_cast<SCCOL>(nStart), static_cast<SCSIZE>(nEnd-nStart+1) );
+        sc::ListeningPause aListeningPause(rDoc, maSpans.size() > 1);
+        for (; ri != riEnd; ++ri)
+        {
+            SCCOLROW nEnd = ri->mnEnd;
+            SCCOLROW nStart = ri->mnStart;
+            if (mbRows)
+                rDoc.DeleteRow( 0,nTab, rDoc.MaxCol(),nTab, nStart,static_cast<SCSIZE>(nEnd-nStart+1) );
+            else
+                rDoc.DeleteCol( 0,nTab, rDoc.MaxRow(),nTab, static_cast<SCCOL>(nStart), static_cast<SCSIZE>(nEnd-nStart+1) );
+        }
     }
 
     SetChangeTrack();

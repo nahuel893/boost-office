@@ -25,6 +25,26 @@ AutoCalcSwitch::~AutoCalcSwitch()
     mrDoc.SetAutoCalc(mbOldValue);
 }
 
+ListeningPause::ListeningPause(ScDocument& rDoc, bool bPause) :
+    mrDoc(rDoc), maAutoCalc(rDoc, bPause ? false : rDoc.GetAutoCalc()),
+    mbActive(bPause && !rDoc.GetNoListening())
+{
+    if (!mbActive)
+        return;
+
+    mrDoc.EndAllListeners();
+    mrDoc.SetNoListening(true);
+}
+
+ListeningPause::~ListeningPause()
+{
+    if (!mbActive)
+        return;
+
+    mrDoc.SetNoListening(false);
+    mrDoc.StartAllListeners();
+}
+
 ExpandRefsSwitch::ExpandRefsSwitch(ScDocument& rDoc, bool bExpandRefs) :
     mrDoc(rDoc), mbOldValue(rDoc.IsExpandRefs())
 {

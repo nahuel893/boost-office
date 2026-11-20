@@ -62,6 +62,7 @@
 #include <scresid.hxx>
 #include <inputhdl.hxx>
 #include <scmod.hxx>
+#include <scopetools.hxx>
 #include <inputopt.hxx>
 #include <compiler.hxx>
 #include <docfunc.hxx>
@@ -2140,20 +2141,24 @@ void ScViewFunc::DeleteMulti( bool bRows )
 
     std::vector<sc::ColRowSpan>::const_reverse_iterator ri = aSpans.rbegin(), riEnd = aSpans.rend();
     aFuncMark.SelectOneTable(nTab);
-    for (; ri != riEnd; ++ri)
     {
-        SCCOLROW nEnd = ri->mnEnd;
-        SCCOLROW nStart = ri->mnStart;
+        // Filtered rows are hundreds of separate spans: one listening teardown for all of them.
+        sc::ListeningPause aListeningPause(rDoc, aSpans.size() > 1);
+        for (; ri != riEnd; ++ri)
+        {
+            SCCOLROW nEnd = ri->mnEnd;
+            SCCOLROW nStart = ri->mnStart;
 
-        if (bRows)
-        {
-            rDoc.DeleteObjectsInArea(0, nStart, rDoc.MaxCol(), nEnd, aFuncMark, true);
-            rDoc.DeleteRow(0, nTab, rDoc.MaxCol(), nTab, nStart, static_cast<SCSIZE>(nEnd - nStart + 1));
-        }
-        else
-        {
-            rDoc.DeleteObjectsInArea(nStart, 0, nEnd, rDoc.MaxRow(), aFuncMark, true);
-            rDoc.DeleteCol(0, nTab, rDoc.MaxRow(), nTab, static_cast<SCCOL>(nStart), static_cast<SCSIZE>(nEnd - nStart + 1));
+            if (bRows)
+            {
+                rDoc.DeleteObjectsInArea(0, nStart, rDoc.MaxCol(), nEnd, aFuncMark, true);
+                rDoc.DeleteRow(0, nTab, rDoc.MaxCol(), nTab, nStart, static_cast<SCSIZE>(nEnd - nStart + 1));
+            }
+            else
+            {
+                rDoc.DeleteObjectsInArea(nStart, 0, nEnd, rDoc.MaxRow(), aFuncMark, true);
+                rDoc.DeleteCol(0, nTab, rDoc.MaxRow(), nTab, static_cast<SCCOL>(nStart), static_cast<SCSIZE>(nEnd - nStart + 1));
+            }
         }
     }
 
