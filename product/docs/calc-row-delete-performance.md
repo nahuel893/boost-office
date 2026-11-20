@@ -1,8 +1,24 @@
 # Calc: why deleting filtered rows and Remove Duplicates freeze, and the fixes
 
-Status on 2026-11-18: the analysis and the measurements are done. The Remove Duplicates search fix is written and its
-tests pass, but it is not merged. The one-pass deletion fix is designed, not implemented. Nothing here is in a release
-yet.
+Status on 2026-11-20: both fixes are implemented on the branch `fix/delete-rows-one-pass` and measured. They are not
+merged and not in a release yet.
+
+## Results with the fixes
+
+On a copy of the workbook below:
+
+| Operation | Before | After |
+|---|---|---|
+| Delete 309 separate rows | about 14 min (extrapolated) | 13.7 s |
+| Undo that deletion | 270 s with the deletion fixed alone | 12.2 s |
+| Remove Duplicates on 5 columns, 24,307 rows, no duplicates | froze | under 0.1 s |
+
+On the test documents (20,000 rows): deleting about 330 filtered rows went from 34.6 s to 5.1 s; Remove Duplicates
+with 5,000 separate runs of duplicates went from 44.4 s to 20.8 s. The second gains less because each run still
+makes its own undo record.
+
+Existing suites on the fixed build: `sc_ucalc` (125), `sc_ucalc_sharedformula` (27), `sc_uicalc` (91), `sc_uicalc2`
+(73) and `UITest_calc_tests6` (19) pass.
 
 ## The symptom
 
@@ -95,7 +111,7 @@ iteration repeats steps 1 to 5 above for all the formulas, although almost nothi
 Each listener removal or registration is an O(1) average hash operation. The freeze comes from the count: 309 spans
 times 225,000 formulas is about 70 million removals and as many registrations, each a cache miss.
 
-## Fix 1: Remove Duplicates search (written, not merged)
+## Fix 1: Remove Duplicates search
 
 Replaces `lcl_CheckInArrayRows` and `lcl_CheckInArrayCols` with a `SeenRecords` class in `tabvwsh4.cxx`: an
 `std::unordered_set` of record indexes whose hash and equality read the compared values straight from the data
@@ -108,37 +124,43 @@ array.
 
 Tests (`sc/qa/uitest/calc_tests/removeDuplicatesLarge.py`): 20,000 rows with a lookup sheet reading them, checking
 the remaining data, the lookup results and that one Undo restores everything; and a small case pinning that values
-equal across types stay apart. The original took 44.4 s on the large case. Both tests pass with the fix. The time
-with the fix has not been measured yet.
+equal across types stay apart. The deletion loop of Remove Duplicates runs under the guard of fix 2.
 
-This fix alone does not end the freeze on a workbook with many formulas: the deletion half still does one full pass
-per run of duplicates.
+## Fix 2: delete all spans in one listening pass
 
-## Fix 2: delete all spans in one listening pass (designed, not implemented)
+`sc::ListeningPause` (`sc/inc/scopetools.hxx`) is an RAII guard for a run of structural changes:
 
-When a deletion has more than one span:
-
-1. switch automatic calculation off for the whole operation, so no formula is interpreted while nothing listens;
-2. end the listening of every formula cell once, with its current, still correct references;
-3. set `ScDocument::SetNoListening(true)`, which makes `ScFormulaCell::StartListeningTo` and `EndListeningTo` return
-   early, and run the existing per-span loop. Each pass then only adjusts references and moves cells;
-4. clear the flag and call `ScDocument::StartAllListeners()` once;
-5. restore automatic calculation.
+1. it switches automatic calculation off, so no formula is interpreted while nothing listens;
+2. `ScDocument::EndAllListeners()` ends the listening of every formula cell once, with its current, still correct
+   references;
+3. `ScDocument::SetNoListening(true)` makes `ScFormulaCell::StartListeningTo` and `EndListeningTo` return early.
+   `ScDocument::StartNeededListeners()` now returns early under that flag too, as it would register formula groups
+   that nothing would end. Each pass then only adjusts references and moves cells;
+4. on destruction it clears the flag and calls `ScDocument::StartAllListeners()` once, which registers formula groups
+   as groups, then restores automatic calculation.
 
 `SetNoListening` followed by a full restart of the listeners is the pattern `ScDocument::MoveTab` and `CopyTab`
-already use. The planned shape is one RAII guard next to `sc::AutoCalcSwitch` (`sc/inc/scopetools.hxx`), used by
-`ScViewFunc::DeleteMulti` and by the Remove Duplicates deletion loop. A deletion with a single span keeps the
-original code path.
+already use. The guard does nothing for a single span, so a plain block deletion keeps the original code path.
 
-Open points to settle while implementing:
+It is used by:
 
-- `StartAllListeners` registers cell by cell. The normal path registers formula groups as groups
-  (`SharedFormulaUtil::startListeningAsGroup`). The restart must keep group listening, or later recalculation gets
-  slower.
-- Listeners that are not formula cells (charts, conditional formats, validations) are outside the guard and must
-  behave as in the per-span path.
-- The risk is a formula left without a listener: it would silently stop recalculating. The tests must edit cells
-  after the deletion and after Undo, and check that dependent formulas on the same sheet and on other sheets follow.
+- `ScViewFunc::DeleteMulti`, around the per-span loop;
+- `ScUndoDeleteMulti::Undo`, around the row insertions and the per-span copies back (each copy restarted the
+  listening of the formula groups it touched: 270 s for 309 spans), and `ScUndoDeleteMulti::Redo`;
+- `ScTabViewShell::HandleDuplicateRecordsRemove`, around the `removeRange` loop.
+
+Listeners that are not formula cells (charts, conditional formats, validations) are outside the guard and follow
+the per-span path as before.
+
+Test (`sc/qa/uitest/calc_tests/deleteFilteredRows.py`): 20,000 rows with two formula columns and a lookup sheet; it
+filters, deletes the visible rows, then undoes and redoes. After each step it edits cells and checks that formulas
+on the same row, through a range and on the other sheet follow, which is what a lost listener would break.
+
+## Known limits
+
+- A deletion of k spans still makes k reference-only passes: 13.7 s for 309 spans on the big workbook.
+- Remove Duplicates makes one undo record per run of duplicates, and undoing it inserts the runs back one by one
+  outside the guard.
 
 ## Not planned yet
 
