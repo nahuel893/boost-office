@@ -90,9 +90,13 @@
 #include <comphelper/flagguard.hxx>
 #include <LibreOfficeKit/LibreOfficeKitEnums.h>
 #include <comphelper/lok.hxx>
+#include <o3tl/hash_combine.hxx>
 #include <sfx2/sidebar/SidebarController.hxx>
 #include <docpool.hxx>
 #include <drwlayer.hxx>
+
+#include <scopetools.hxx>
+#include <unordered_set>
 
 using namespace com::sun::star;
 using namespace sfx2::sidebar;
@@ -1842,57 +1846,79 @@ ScViewOptiChangesListener::ScViewOptiChangesListener(ScTabViewShell& rViewShell)
         m_xColorSchemeChangesNotifier->addChangesListener(this);
 }
 
-/*  For rows I am passing reference to already existing sequence, and comparing the required
- *  columns.
- */
-static bool lcl_CheckInArrayRows(std::vector<uno::Sequence<uno::Any>>& nUniqueRecords,
-                             const uno::Sequence<uno::Any>& nCurrentRecord,
-                             const std::vector<int>& rSelectedEntries)
+namespace
 {
-    for (size_t m = 0; m < nUniqueRecords.size(); ++m)
-    {
-        bool bIsDuplicate = true;
-        for (size_t n = 0; n < rSelectedEntries.size(); ++n)
-        {
-            // when the first different element is found
-            int nColumn = rSelectedEntries[n];
-            if (nUniqueRecords[m][nColumn] != nCurrentRecord[rSelectedEntries[n]])
-            {
-                bIsDuplicate = false;
-                break;
-            }
-        }
-
-        if (bIsDuplicate)
-            return true;
-    }
-    return false;
-}
-/*  For columns, I am creating a sequence for each, with only the checked entries
- *  in the dialog.
+/* The records of a range already seen, to tell a duplicate in about constant time. A record (a row,
+ * or a column) is its values at the checked entries; two records are equal when all those values
+ * are equal by uno::Any's equality. Comparing each record with every unique one before it froze
+ * Calc for minutes on tables of tens of thousands of rows.
  */
-static bool lcl_CheckInArrayCols(std::vector<uno::Sequence<uno::Any>>& nUniqueRecords,
-                             const uno::Sequence<uno::Any>& nCurrentRecord,
-                             const std::vector<int>& rSelectedEntries)
+class SeenRecords
 {
-    for (size_t m = 0; m < nUniqueRecords.size(); ++m)
+public:
+    // rData: the range's getDataArray(); bRows: the records are its rows, otherwise its columns
+    SeenRecords(const uno::Sequence<uno::Sequence<uno::Any>>& rData, bool bRows,
+                const std::vector<int>& rEntries)
+        : mrData(rData)
+        , mbRows(bRows)
+        , mrEntries(rEntries)
+        , maSeen(rData.getLength(), Hash{ this }, Equal{ this })
     {
-        bool bIsDuplicate = true;
-        for (size_t n = 0; n < rSelectedEntries.size(); ++n)
-        {
-            // when the first different element is found
-            int nColumn = n;
-            if (nUniqueRecords[m][nColumn] != nCurrentRecord[n])
-            {
-                bIsDuplicate = false;
-                break;
-            }
-        }
-
-        if (bIsDuplicate)
-            return true;
     }
-    return false;
+    SeenRecords(const SeenRecords&) = delete;
+    SeenRecords& operator=(const SeenRecords&) = delete;
+
+    // True when record nRecord equals one passed here before; otherwise it is remembered.
+    bool isDuplicate(sal_Int32 nRecord) { return !maSeen.insert(nRecord).second; }
+
+private:
+    const uno::Any& value(sal_Int32 nRecord, size_t nEntry) const
+    {
+        return mbRows ? mrData[nRecord][mrEntries[nEntry]] : mrData[mrEntries[nEntry]][nRecord];
+    }
+
+    // Equal values hash alike: numbers by their double value (0 and -0 alike), texts by their
+    // characters; getDataArray() gives nothing else.
+    static size_t hashValue(const uno::Any& rValue)
+    {
+        double fValue;
+        if (rValue >>= fValue)
+            return std::hash<double>()(fValue == 0.0 ? 0.0 : fValue);
+        OUString aText;
+        if (rValue >>= aText)
+            return aText.hashCode();
+        return 0;
+    }
+
+    struct Hash
+    {
+        const SeenRecords* mpThis;
+        size_t operator()(sal_Int32 nRecord) const
+        {
+            size_t nHash = 0;
+            for (size_t n = 0; n < mpThis->mrEntries.size(); ++n)
+                o3tl::hash_combine(nHash, hashValue(mpThis->value(nRecord, n)));
+            return nHash;
+        }
+    };
+
+    struct Equal
+    {
+        const SeenRecords* mpThis;
+        bool operator()(sal_Int32 nRecord1, sal_Int32 nRecord2) const
+        {
+            for (size_t n = 0; n < mpThis->mrEntries.size(); ++n)
+                if (mpThis->value(nRecord1, n) != mpThis->value(nRecord2, n))
+                    return false;
+            return true;
+        }
+    };
+
+    const uno::Sequence<uno::Sequence<uno::Any>>& mrData;
+    bool mbRows;
+    const std::vector<int>& mrEntries;
+    std::unordered_set<sal_Int32, Hash, Equal> maSeen;
+};
 }
 
 rtl::Reference<ScTableSheetObj> ScTabViewShell::GetRangeWithSheet(css::table::CellRangeAddress& rRangeData, bool& bHasData, bool bHasUnoArguments)
@@ -1996,13 +2022,13 @@ void ScTabViewShell::HandleDuplicateRecordsHighlight(const rtl::Reference<ScTabl
 
     if (bDuplicateRows)
     {
-        std::vector<uno::Sequence<uno::Any>> aUnionArray;
+        SeenRecords aSeen(aDataArray, true, rSelectedEntries);
         sal_uInt32 nRow = bIncludesHeaders ? 1 : 0;
         sal_uInt32 lRows = aDataArray.getLength();
 
         while (nRow < lRows)
         {
-            if (lcl_CheckInArrayRows(aUnionArray, aDataArray[nRow], rSelectedEntries))
+            if (aSeen.isDuplicate(nRow))
             {
                 for (int nCol = aRange.StartColumn; nCol <= aRange.EndColumn; ++nCol)
                 {
@@ -2012,27 +2038,18 @@ void ScTabViewShell::HandleDuplicateRecordsHighlight(const rtl::Reference<ScTabl
                     InitBlockMode( nCol, aRange.StartRow + nRow, aRange.Sheet, false, false);
                 }
             }
-            else
-            {
-                aUnionArray.push_back(aDataArray[nRow]);
-            }
             ++nRow;
         }
     }
     else
     {
-        std::vector<uno::Sequence<uno::Any>> aUnionArray;
+        SeenRecords aSeen(aDataArray, false, rSelectedEntries);
         sal_uInt32 nColumn = bIncludesHeaders ? 1 : 0;
-        sal_uInt32 lColumns = aDataArray[0].getLength();
+        sal_uInt32 lColumns = std::as_const(aDataArray)[0].getLength();
 
         while (nColumn < lColumns)
         {
-            uno::Sequence<uno::Any> aSeq;
-            aSeq.realloc(rSelectedEntries.size());
-            for (size_t i = 0; i < rSelectedEntries.size(); ++i)
-                aSeq.getArray()[i] = aDataArray[rSelectedEntries[i]][nColumn];
-
-            if (lcl_CheckInArrayCols(aUnionArray, aSeq, rSelectedEntries))
+            if (aSeen.isDuplicate(nColumn))
             {
                 for (int nRow = aRange.StartRow; nRow <= aRange.EndRow; ++nRow)
                 {
@@ -2041,10 +2058,6 @@ void ScTabViewShell::HandleDuplicateRecordsHighlight(const rtl::Reference<ScTabl
                     nModifier = true;
                     InitBlockMode( aRange.StartColumn + nColumn, nRow, aRange.Sheet, false, false);
                 }
-            }
-            else
-            {
-                aUnionArray.push_back(aSeq);
             }
             ++nColumn;
         }
@@ -2093,7 +2106,7 @@ void ScTabViewShell::HandleDuplicateRecordsRemove(const rtl::Reference<ScTableSh
 
     if (bDuplicateRows)
     {
-        std::vector<uno::Sequence<uno::Any>> aUnionArray;
+        SeenRecords aSeen(aDataArray, true, rSelectedEntries);
         SCROW nRow = bIncludesHeaders ? 1 : 0;
         SCROW lRows = aDataArray.getLength();
         sal_uInt32 nDeleteCount = 0;
@@ -2102,7 +2115,7 @@ void ScTabViewShell::HandleDuplicateRecordsRemove(const rtl::Reference<ScTableSh
 
         while (nRow < lRows)
         {
-            if (lcl_CheckInArrayRows(aUnionArray, aDataArray[nRow], rSelectedEntries))
+            if (aSeen.isDuplicate(nRow))
             {
                 if (nPrevRowDeleted + 1 == nRow)
                     aDelRanges.back().EndRow++;
@@ -2116,32 +2129,25 @@ void ScTabViewShell::HandleDuplicateRecordsRemove(const rtl::Reference<ScTableSh
                 ++nDeleteCount;
                 nPrevRowDeleted = nRow;
             }
-            else
-            {
-                aUnionArray.push_back(aDataArray[nRow]);
-            }
             ++nRow;
         }
+        // Each run of duplicates is a deletion of its own: one listening teardown for all of them.
+        sc::ListeningPause aListeningPause(rDoc, aDelRanges.size() > 1);
         for (const table::CellRangeAddress & rRange : aDelRanges)
             ActiveSheet->removeRange(rRange, sheet::CellDeleteMode_UP);
     }
     else
     {
-        std::vector<uno::Sequence<uno::Any>> aUnionArray;
+        SeenRecords aSeen(aDataArray, false, rSelectedEntries);
         sal_uInt32 nDeleteCount = 0;
         SCCOL nColumn = bIncludesHeaders ? 1 : 0;
-        SCCOL lColumns = aDataArray[0].getLength();
+        SCCOL lColumns = std::as_const(aDataArray)[0].getLength();
         SCCOL nPrevColDeleted = -1;
         std::vector<table::CellRangeAddress> aDelRanges;
 
         while (nColumn < lColumns)
         {
-            uno::Sequence<uno::Any> aSeq;
-            aSeq.realloc(rSelectedEntries.size());
-            for (size_t i = 0; i < rSelectedEntries.size(); ++i)
-                aSeq.getArray()[i] = aDataArray[rSelectedEntries[i]][nColumn];
-
-            if (lcl_CheckInArrayCols(aUnionArray, aSeq, rSelectedEntries))
+            if (aSeen.isDuplicate(nColumn))
             {
                 if (nPrevColDeleted + 1 == nColumn)
                     aDelRanges.back().EndColumn++;
@@ -2155,12 +2161,10 @@ void ScTabViewShell::HandleDuplicateRecordsRemove(const rtl::Reference<ScTableSh
                 nPrevColDeleted = nColumn;
                 ++nDeleteCount;
             }
-            else
-            {
-                aUnionArray.push_back(aSeq);
-            }
             ++nColumn;
         }
+        // Each run of duplicates is a deletion of its own: one listening teardown for all of them.
+        sc::ListeningPause aListeningPause(rDoc, aDelRanges.size() > 1);
         for (const table::CellRangeAddress & rRange : aDelRanges)
             ActiveSheet->removeRange(rRange, sheet::CellDeleteMode_LEFT);
     }
