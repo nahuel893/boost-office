@@ -11,9 +11,12 @@
 Filtered rows are separate spans. Each span was deleted on its own, and every deletion ended and restarted the
 listening of all the formulas below it, so deleting some 300 filtered rows froze Calc for minutes.
 """
+import tempfile
 import time
+from pathlib import Path
 
 from uitest.framework import UITestCase
+from libreoffice.uno.propertyvalue import mkPropertyValues
 from com.sun.star.sheet import TableFilterField
 from com.sun.star.sheet.FilterOperator import EQUAL
 
@@ -123,5 +126,46 @@ class DeleteFilteredRows(UITestCase):
             self.check_second_level(lookup, total_before, True)
             for key in (0, 10, ROWS - 10):
                 self.check_dependents_follow(document, key + 1, key)
+
+    def test_saved_file_has_the_new_results_on_other_sheets(self):
+        # An .ods file is saved by copying the stored XML of every sheet that did not change since it was loaded.
+        # The sheet reading the deleted rows did change, although nobody looked at it before saving.
+        rows = 200
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp, "first.ods").as_uri(), Path(tmp, "second.ods").as_uri()
+            with self.ui_test.create_doc_in_start_center("calc") as document:
+                sheet = document.Sheets.getByIndex(0)
+                sheet.getCellRangeByPosition(0, 0, 1, rows).setDataArray(
+                    (("Value", "Reason"),) + tuple((i * 3.0, "nostock" if rejected(i) else "ok") for i in range(rows)))
+                document.Sheets.insertNewByName("Lookup", 1)
+                # no reference on the other sheet changes when the rows go
+                sheet.getCellByPosition(3, 0).setFormula("=SUM(A2:A%d)" % (rows + 1))
+                document.Sheets.getByIndex(1).getCellRangeByPosition(0, 0, 1, 0).setFormulaArray(
+                    (("=$Sheet1.$D$1*2", "=SUM($Sheet1.$A:$A)+1"),))
+                document.storeToURL(first, ())
+            desktop = self.ui_test.get_desktop()
+            document = desktop.loadComponentFromURL(first, "_default", 0, mkPropertyValues({"OnMainThread": True}))
+            try:
+                sheet = document.Sheets.getByIndex(0)
+                table = sheet.getCellRangeByPosition(0, 0, 1, rows)
+                descriptor = table.createFilterDescriptor(True)
+                descriptor.ContainsHeader = True
+                field = TableFilterField()
+                field.Field, field.Operator, field.IsNumeric, field.StringValue = 1, EQUAL, False, "nostock"
+                descriptor.setFilterFields((field,))
+                table.filter(descriptor)
+                document.CurrentController.select(sheet.getCellRangeByPosition(0, 1, sheet.Columns.Count - 1, rows))
+                self.xUITest.executeCommand(".uno:DeleteRows")
+                sheet.getCellByPosition(0, 0).getString()  # waits for the command to finish
+                document.storeToURL(second, ())
+            finally:
+                document.close(True)
+            document = desktop.loadComponentFromURL(second, "_default", 0, mkPropertyValues({"OnMainThread": True}))
+            try:
+                total = sum(i * 3.0 for i in range(rows) if not rejected(i))
+                self.assertEqual(((total * 2, total + 1),),
+                                 document.Sheets.getByIndex(1).getCellRangeByPosition(0, 0, 1, 0).getDataArray())
+            finally:
+                document.close(True)
 
 # vim: set shiftwidth=4 softtabstop=4 expandtab:

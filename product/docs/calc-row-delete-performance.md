@@ -142,7 +142,9 @@ equal across types stay apart. The deletion loop of Remove Duplicates runs under
 5. it then marks all formulas dirty (`ScDocument::SetAllFormulasDirty`) and restores automatic calculation. A
    formula tells its readers that it changed through its listeners, and during the pause there are none: without
    this step a formula reading another formula kept its old result (`=C1*2` over a `SUM` that lost rows). Which
-   formulas changed is not known at the end, so all are calculated again: 2.6 s on the big workbook.
+   formulas changed is not known at the end, so all are calculated again: 2.6 s on the big workbook. It also marks
+   every sheet as changed (`ScDocument::InvalidateStreamOnSave`), because dirty set this way does not, and an
+   unchanged sheet is saved to .ods by copying its stored XML.
 
 `SetNoListening`, a full restart of the listeners and all formulas dirty is the pattern `ScDocument::MoveTab`
 already uses. The guard does nothing for a single span, so a plain block deletion keeps the original code path.
@@ -170,6 +172,10 @@ until then.
 
 - A deletion of k spans still makes k reference-only passes: 14.5 s for 309 spans on the big workbook.
 - Every guarded operation ends with a recalculation of all formulas, also the ones the deletion did not touch.
+  Volatile formulas (`RAND`, `NOW`) get new values, and with automatic calculation off the next F9 calculates the
+  whole workbook.
+- Undo restarts the listeners at the end of the guard and again when the references are copied back.
+- The tests do not cover deleting columns, Remove Duplicates by columns, or automatic calculation off.
 - Remove Duplicates makes one undo record per run of duplicates, and undoing it inserts the runs back one by one
   outside the guard.
 

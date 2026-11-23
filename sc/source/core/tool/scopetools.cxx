@@ -49,6 +49,10 @@ ListeningPause::~ListeningPause()
     // keep their old results. Which ones those are is not known anymore, so all are calculated again.
     sc::SetFormulaDirtyContext aCxt;
     mrDoc.SetAllFormulasDirty(aCxt);
+
+    // Dirty set this way does not mark the sheets as changed, and an unchanged sheet is saved to .ods by copying
+    // its stored XML, old results included.
+    mrDoc.InvalidateStreamOnSave();
 }
 
 ExpandRefsSwitch::ExpandRefsSwitch(ScDocument& rDoc, bool bExpandRefs) :
