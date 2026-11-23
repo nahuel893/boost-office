@@ -28,6 +28,16 @@ def rejected(i):
 
 class DeleteFilteredRows(UITestCase):
 
+    def check_second_level(self, lookup, total, key10_found):
+        """Formulas that read other formulas, or a whole column, hold the values of the current data.
+
+        Their own references do not change when rows go, so only a notification from what they read reaches them.
+        """
+        self.assertEqual(total * 2, lookup.getCellByPosition(3, 0).getValue())  # reads the SUM cell
+        self.assertEqual(total, lookup.getCellByPosition(4, 0).getValue())  # sums the whole column
+        self.assertEqual(total + 1, lookup.getCellByPosition(5, 0).getValue())  # reads the whole-column sum
+        self.assertEqual(0.0 if key10_found else 1.0, lookup.getCellByPosition(6, 0).getValue())  # reads a lookup
+
     def check_dependents_follow(self, document, row, key):
         """Editing a value reaches the formulas that read it: on its row, through a range, and on the other sheet.
 
@@ -61,7 +71,11 @@ class DeleteFilteredRows(UITestCase):
             lookup.getCellRangeByPosition(0, 0, 1, LOOKUPS - 1).setFormulaArray(tuple(
                 (str(i * 10), "=VLOOKUP(A%d;$Sheet1.$A$2:$B$%d;2;0)" % (i + 1, ROWS + 1)) for i in range(LOOKUPS)))
             lookup.getCellByPosition(2, 0).setFormula("=SUM($Sheet1.$B$2:$B$%d)" % (ROWS + 1))
+            lookup.getCellRangeByPosition(3, 0, 6, 0).setFormulaArray(
+                (("=C1*2", "=SUM($Sheet1.$B:$B)", "=E1+1", "=IF(ISERROR(B2);1;0)"),))
             before = sheet.getCellRangeByPosition(0, 0, 4, ROWS).getDataArray()
+            total_before = sum(i * 3.0 for i in range(ROWS))
+            self.check_second_level(lookup, total_before, True)
 
             table = sheet.getCellRangeByPosition(0, 0, 4, ROWS)
             descriptor = table.createFilterDescriptor(True)
@@ -86,6 +100,8 @@ class DeleteFilteredRows(UITestCase):
             self.assertEqual(60.0, lookup.getCellByPosition(1, 2).getValue())  # key 20 is still there
             self.assertNotEqual(0, lookup.getCellByPosition(1, 1).getError())  # key 10 was deleted
             self.assertEqual("=B%d*2" % (len(kept) + 1), sheet.getCellByPosition(2, len(kept)).getFormula())
+            total_after = sum(i * 3.0 for i in kept)
+            self.check_second_level(lookup, total_after, False)
             for key in (0, 5000, ROWS - 20):  # above the first deleted row, in the middle, the last row
                 self.check_dependents_follow(document, kept.index(key) + 1, key)
             self.assertLess(elapsed, LIMIT, "Deleting the filtered rows took %.1f s" % elapsed)
@@ -94,14 +110,17 @@ class DeleteFilteredRows(UITestCase):
             self.xUITest.executeCommand(".uno:Undo")
             self.assertEqual(before, sheet.getCellRangeByPosition(0, 0, 4, ROWS).getDataArray())
             self.assertEqual(30.0, lookup.getCellByPosition(1, 1).getValue())
+            self.check_second_level(lookup, total_before, True)
             self.xUITest.executeCommand(".uno:Redo")
             self.assertEqual(expected, sheet.getCellRangeByPosition(0, 0, 4, len(kept)).getDataArray())
             self.assertNotEqual(0, lookup.getCellByPosition(1, 1).getError())
+            self.check_second_level(lookup, total_after, False)
             self.check_dependents_follow(document, kept.index(5000) + 1, 5000)
 
             # After the undo the formulas still follow their sources, on the rows that came back too.
             self.xUITest.executeCommand(".uno:Undo")
             self.assertEqual(before, sheet.getCellRangeByPosition(0, 0, 4, ROWS).getDataArray())
+            self.check_second_level(lookup, total_before, True)
             for key in (0, 10, ROWS - 10):
                 self.check_dependents_follow(document, key + 1, key)
 

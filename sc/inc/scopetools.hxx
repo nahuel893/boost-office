@@ -39,7 +39,8 @@ public:
  * formula cells stop listening once at the start and start again once at the
  * end, instead of every change ending and restarting the listening of all the
  * formulas it moves. Automatic calculation is off meanwhile, as no formula
- * may be interpreted while nothing listens.
+ * may be interpreted while nothing listens. At the end all formulas are made
+ * dirty: the ones that changed during the pause could not tell their readers.
  */
 class SC_DLLPUBLIC ListeningPause
 {

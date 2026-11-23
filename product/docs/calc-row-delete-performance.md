@@ -1,6 +1,6 @@
 # Calc: why deleting filtered rows and Remove Duplicates freeze, and the fixes
 
-Status on 2026-11-20: both fixes are implemented on the branch `fix/delete-rows-one-pass` and measured. They are not
+Status on 2026-11-23: both fixes are implemented on the branch `fix/delete-rows-one-pass` and measured. They are not
 merged and not in a release yet.
 
 ## Results with the fixes
@@ -9,8 +9,8 @@ On a copy of the workbook below:
 
 | Operation | Before | After |
 |---|---|---|
-| Delete 309 separate rows | about 14 min (extrapolated) | 13.7 s |
-| Undo that deletion | 270 s with the deletion fixed alone | 12.2 s |
+| Delete 309 separate rows | about 14 min (extrapolated) | 14.5 s, plus 2.6 s to recalculate |
+| Undo that deletion | 270 s with the deletion fixed alone | 11.8 s |
 | Remove Duplicates on 5 columns, 24,307 rows, no duplicates | froze | under 0.1 s |
 
 On the test documents (20,000 rows): deleting about 330 filtered rows went from 34.6 s to 5.1 s; Remove Duplicates
@@ -133,14 +133,19 @@ equal across types stay apart. The deletion loop of Remove Duplicates runs under
 1. it switches automatic calculation off, so no formula is interpreted while nothing listens;
 2. `ScDocument::EndAllListeners()` ends the listening of every formula cell once, with its current, still correct
    references;
-3. `ScDocument::SetNoListening(true)` makes `ScFormulaCell::StartListeningTo` and `EndListeningTo` return early.
+3. `ScDocument::SetNoListening(true)` makes `ScFormulaCell::StartListeningTo` return early. `EndListeningTo` has
+   no such check: it does nothing because step 2 left the cells without broadcasters.
    `ScDocument::StartNeededListeners()` now returns early under that flag too, as it would register formula groups
    that nothing would end. Each pass then only adjusts references and moves cells;
 4. on destruction it clears the flag and calls `ScDocument::StartAllListeners()` once, which registers formula groups
-   as groups, then restores automatic calculation.
+   as groups;
+5. it then marks all formulas dirty (`ScDocument::SetAllFormulasDirty`) and restores automatic calculation. A
+   formula tells its readers that it changed through its listeners, and during the pause there are none: without
+   this step a formula reading another formula kept its old result (`=C1*2` over a `SUM` that lost rows). Which
+   formulas changed is not known at the end, so all are calculated again: 2.6 s on the big workbook.
 
-`SetNoListening` followed by a full restart of the listeners is the pattern `ScDocument::MoveTab` and `CopyTab`
-already use. The guard does nothing for a single span, so a plain block deletion keeps the original code path.
+`SetNoListening`, a full restart of the listeners and all formulas dirty is the pattern `ScDocument::MoveTab`
+already uses. The guard does nothing for a single span, so a plain block deletion keeps the original code path.
 
 It is used by:
 
@@ -154,11 +159,17 @@ the per-span path as before.
 
 Test (`sc/qa/uitest/calc_tests/deleteFilteredRows.py`): 20,000 rows with two formula columns and a lookup sheet; it
 filters, deletes the visible rows, then undoes and redoes. After each step it edits cells and checks that formulas
-on the same row, through a range and on the other sheet follow, which is what a lost listener would break.
+on the same row, through a range and on the other sheet follow, which is what a lost listener would break. It also
+checks formulas whose own references do not change: one reading another formula, one summing a whole column and
+one reading a lookup that turns into an error.
+
+An independent review found the missing step 5 on 2026-11-23; the test did not cover formulas reading formulas
+until then.
 
 ## Known limits
 
-- A deletion of k spans still makes k reference-only passes: 13.7 s for 309 spans on the big workbook.
+- A deletion of k spans still makes k reference-only passes: 14.5 s for 309 spans on the big workbook.
+- Every guarded operation ends with a recalculation of all formulas, also the ones the deletion did not touch.
 - Remove Duplicates makes one undo record per run of duplicates, and undoing it inserts the runs back one by one
   outside the guard.
 

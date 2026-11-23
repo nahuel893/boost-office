@@ -11,6 +11,7 @@
 #include <scopetools.hxx>
 #include <document.hxx>
 #include <column.hxx>
+#include <refupdatecontext.hxx>
 
 namespace sc {
 
@@ -43,6 +44,11 @@ ListeningPause::~ListeningPause()
 
     mrDoc.SetNoListening(false);
     mrDoc.StartAllListeners();
+
+    // A formula made dirty during the pause told nobody, as nothing listened: the formulas reading it would
+    // keep their old results. Which ones those are is not known anymore, so all are calculated again.
+    sc::SetFormulaDirtyContext aCxt;
+    mrDoc.SetAllFormulasDirty(aCxt);
 }
 
 ExpandRefsSwitch::ExpandRefsSwitch(ScDocument& rDoc, bool bExpandRefs) :
