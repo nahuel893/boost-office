@@ -2162,6 +2162,11 @@ void ScViewFunc::DeleteMulti( bool bRows )
         }
     }
 
+    // The guard left all formulas dirty without telling anybody: what shows them, or a conditional format that
+    // reads them, is painted again on every sheet.
+    if (aSpans.size() > 1)
+        pDocSh->PostPaintGridAll();
+
     if (bNeedRefresh)
     {
         SCCOLROW nFirstStart = aSpans[0].mnStart;

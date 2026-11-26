@@ -1,6 +1,6 @@
 # Calc: why deleting filtered rows and Remove Duplicates freeze, and the fixes
 
-Status on 2026-11-23: both fixes are implemented on the branch `fix/delete-rows-one-pass` and measured. They are not
+Status on 2026-11-26: both fixes are implemented on the branch `fix/delete-rows-one-pass` and measured. They are not
 merged and not in a release yet.
 
 ## Results with the fixes
@@ -14,8 +14,8 @@ On a copy of the workbook below:
 | Remove Duplicates on 5 columns, 24,307 rows, no duplicates | froze | under 0.1 s |
 
 On the test documents (20,000 rows): deleting about 330 filtered rows went from 34.6 s to 5.1 s; Remove Duplicates
-with 5,000 separate runs of duplicates went from 44.4 s to 20.8 s. The second gains less because each run still
-makes its own undo record.
+with 5,000 separate runs of duplicates went from 44.4 s to about 22 s, and undoing it from 139.5 s to 42 s. These
+gain less because each run still makes its own undo record, which holds a copy of all the formulas.
 
 Existing suites on the fixed build: `sc_ucalc` (125), `sc_ucalc_sharedformula` (27), `sc_uicalc` (91), `sc_uicalc2`
 (73) and `UITest_calc_tests6` (19) pass.
@@ -154,10 +154,20 @@ It is used by:
 - `ScViewFunc::DeleteMulti`, around the per-span loop;
 - `ScUndoDeleteMulti::Undo`, around the row insertions and the per-span copies back (each copy restarted the
   listening of the formula groups it touched: 270 s for 309 spans), and `ScUndoDeleteMulti::Redo`;
-- `ScTabViewShell::HandleDuplicateRecordsRemove`, around the `removeRange` loop.
+- `ScTabViewShell::HandleDuplicateRecordsRemove`, around the `removeRange` loop;
+- `ScUndoListeningPause`, for undoing and redoing Remove Duplicates. Its runs are separate undo actions inside one
+  undo list, so no scope can hold a guard around them. Two marker actions go around the run instead: undoing the
+  list meets the last marker first, which starts the pause, and the first marker ends it; redoing goes the other
+  way. The markers also lock the row heights, which every action of the run would set again for all the rows below
+  it, and set them once at the end.
+
+`ScUndoDeleteMulti::Undo` also brings the references of all formulas back under its guard
+(`ScMoveUndo::UndoDrawAndRefs`); before, that copy ran after the guard and restarted listeners a second time.
 
 Listeners that are not formula cells (charts, conditional formats, validations) are outside the guard and follow
-the per-span path as before.
+the per-span path as before. Making all formulas dirty tells none of them, so every guarded operation ends with a
+repaint of the grid on all sheets (`ScDocShell::PostPaintGridAll`): a conditional format is evaluated when it is
+painted, and reads the new results then.
 
 Test (`sc/qa/uitest/calc_tests/deleteFilteredRows.py`): 20,000 rows with two formula columns and a lookup sheet; it
 filters, deletes the visible rows, then undoes and redoes. After each step it edits cells and checks that formulas
@@ -168,16 +178,21 @@ one reading a lookup that turns into an error.
 An independent review found the missing step 5 on 2026-11-23; the test did not cover formulas reading formulas
 until then.
 
+Further tests in the same file: deleting three separate spans of columns, with undo and redo; deleting filtered
+rows with automatic calculation off (the next recalculation gives the new results, and the mode stays off); and
+saving to `.ods` after a deletion. `removeDuplicatesLarge.py` also covers duplicate columns, the time of the undo
+and the results of formulas reading formulas after remove, undo and redo.
+
 ## Known limits
 
 - A deletion of k spans still makes k reference-only passes: 14.5 s for 309 spans on the big workbook.
 - Every guarded operation ends with a recalculation of all formulas, also the ones the deletion did not touch.
-  Volatile formulas (`RAND`, `NOW`) get new values, and with automatic calculation off the next F9 calculates the
-  whole workbook.
-- Undo restarts the listeners at the end of the guard and again when the references are copied back.
-- The tests do not cover deleting columns, Remove Duplicates by columns, or automatic calculation off.
-- Remove Duplicates makes one undo record per run of duplicates, and undoing it inserts the runs back one by one
-  outside the guard.
+  With automatic calculation off the next F9 calculates the whole workbook. It is the price of not knowing which
+  formulas changed during the pause; `ScDocument::MoveTab` pays the same.
+- Undoing Remove Duplicates is still one action per run of duplicates: 42 s for 5,000 runs on the test document.
+  One undo action for the whole removal would need its own undo data.
+- No test checks the repaint of a conditional format after a guarded operation; a UITest cannot see what is painted.
+- The time limits of the tests are wall-clock seconds and can fail on a much slower machine.
 
 ## Not planned yet
 

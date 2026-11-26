@@ -78,6 +78,7 @@
 #include <preview.hxx>
 #include <gridwin.hxx>
 #include <cellsuno.hxx>
+#include <undoblk.hxx>
 #include <tablestyle.hxx>
 
 #include <com/sun/star/document/XDocumentProperties.hpp>
@@ -2068,6 +2069,23 @@ void ScTabViewShell::HandleDuplicateRecordsHighlight(const rtl::Reference<ScTabl
         Unmark();
 }
 
+namespace
+{
+/// Each range is a deletion with an undo action of its own: one listening teardown for all of them, on undo too.
+void removeRanges(ScDocShell& rDocShell, ScTableSheetObj& rSheet,
+                  const std::vector<table::CellRangeAddress>& rRanges, sheet::CellDeleteMode eMode)
+{
+    auto aRemove = [&rSheet, &rRanges, eMode] {
+        for (const table::CellRangeAddress& rRange : rRanges)
+            rSheet.removeRange(rRange, eMode);
+    };
+    if (rRanges.size() > 1)
+        ScUndoListeningPause::AddPair(rDocShell, rRanges.front().Sheet, aRemove);
+    else
+        aRemove();
+}
+}
+
 void ScTabViewShell::HandleDuplicateRecordsRemove(const rtl::Reference<ScTableSheetObj>& ActiveSheet,
                                 const css::table::CellRangeAddress& aRange,
                                 bool bIncludesHeaders, bool bDuplicateRows,
@@ -2131,10 +2149,7 @@ void ScTabViewShell::HandleDuplicateRecordsRemove(const rtl::Reference<ScTableSh
             }
             ++nRow;
         }
-        // Each run of duplicates is a deletion of its own: one listening teardown for all of them.
-        sc::ListeningPause aListeningPause(rDoc, aDelRanges.size() > 1);
-        for (const table::CellRangeAddress & rRange : aDelRanges)
-            ActiveSheet->removeRange(rRange, sheet::CellDeleteMode_UP);
+        removeRanges(*GetViewData().GetDocShell(), *ActiveSheet, aDelRanges, sheet::CellDeleteMode_UP);
     }
     else
     {
@@ -2163,10 +2178,7 @@ void ScTabViewShell::HandleDuplicateRecordsRemove(const rtl::Reference<ScTableSh
             }
             ++nColumn;
         }
-        // Each run of duplicates is a deletion of its own: one listening teardown for all of them.
-        sc::ListeningPause aListeningPause(rDoc, aDelRanges.size() > 1);
-        for (const table::CellRangeAddress & rRange : aDelRanges)
-            ActiveSheet->removeRange(rRange, sheet::CellDeleteMode_LEFT);
+        removeRanges(*GetViewData().GetDocShell(), *ActiveSheet, aDelRanges, sheet::CellDeleteMode_LEFT);
     }
 }
 

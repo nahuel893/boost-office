@@ -727,12 +727,69 @@ void ScUndoDeleteMulti::DoChange() const
     }
 
     rDocShell.PostPaint( nStartCol, nStartRow, nTab, rDoc.MaxCol(), rDoc.MaxRow(), nTab, nPaint );
+    if (maSpans.size() > 1)
+        rDocShell.PostPaintGridAll(); // see ScViewFunc::DeleteMulti
     rDocShell.PostDataChanged();
     ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
     if (pViewShell)
         pViewShell->CellContentChanged();
 
     ShowTable( nTab );
+}
+
+ScUndoListeningPause::ScUndoListeningPause(ScDocShell& rDocShell, SCTAB nTab, std::shared_ptr<State> xState,
+                                           bool bFirst)
+    : mrDocShell(rDocShell)
+    , mnTab(nTab)
+    , mxState(std::move(xState))
+    , mbFirst(bFirst)
+{
+}
+
+ScUndoListeningPause::~ScUndoListeningPause() {}
+
+void ScUndoListeningPause::Switch(bool bStart)
+{
+    ScDocument& rDoc = mrDocShell.GetDocument();
+    if (bStart)
+    {
+        if (!mxState->has_value())
+        {
+            // every action of the run would set the heights of all the rows below it
+            rDoc.LockAdjustHeight();
+            mxState->emplace(rDoc, true);
+        }
+        return;
+    }
+
+    if (!mxState->has_value())
+        return;
+    mxState->reset();
+    rDoc.UnlockAdjustHeight();
+    mrDocShell.AdjustRowHeight(0, rDoc.MaxRow(), mnTab);
+    // all formulas are dirty now, and none of them told the view or the conditional formats
+    mrDocShell.PostPaintGridAll();
+    mrDocShell.PostDataChanged();
+}
+
+void ScUndoListeningPause::Undo() { Switch(!mbFirst); }
+
+void ScUndoListeningPause::Redo() { Switch(mbFirst); }
+
+void ScUndoListeningPause::AddPair(ScDocShell& rDocShell, SCTAB nTab, const std::function<void()>& rChanges)
+{
+    SfxUndoManager* pUndoManager = rDocShell.GetUndoManager();
+    const bool bRecord = rDocShell.GetDocument().IsUndoEnabled() && pUndoManager;
+    auto xState = std::make_shared<State>();
+    if (bRecord)
+        pUndoManager->AddUndoAction(std::make_unique<ScUndoListeningPause>(rDocShell, nTab, xState, true));
+    {
+        sc::ListeningPause aListeningPause(rDocShell.GetDocument(), true);
+        rChanges();
+    }
+    if (bRecord)
+        pUndoManager->AddUndoAction(std::make_unique<ScUndoListeningPause>(rDocShell, nTab, xState, false));
+    rDocShell.PostPaintGridAll();
 }
 
 void ScUndoDeleteMulti::SetChangeTrack()
@@ -803,6 +860,9 @@ void ScUndoDeleteMulti::Undo()
                 pRefUndoDoc->CopyToDocument(static_cast<SCCOL>(nStart),0,nTab,
                         static_cast<SCCOL>(nEnd), rDoc.MaxRow(), nTab, InsertDeleteFlags::ALL, false, rDoc);
         }
+
+        // And so would the copy of all the formulas, which gives their references back.
+        UndoDrawAndRefs();
     }
 
     ScChangeTrack* pChangeTrack = rDoc.GetChangeTrack();
@@ -814,7 +874,7 @@ void ScUndoDeleteMulti::Undo()
     //! redrawing the selection is not possible at the moment
     //! since no data for selection exist
 
-    EndUndo();
+    EndUndo(false);
     SfxGetpApp()->Broadcast( SfxHint( SfxHintId::ScAreaLinksChanged ) );
 }
 

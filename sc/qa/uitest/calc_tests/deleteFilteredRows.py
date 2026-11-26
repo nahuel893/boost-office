@@ -127,6 +127,95 @@ class DeleteFilteredRows(UITestCase):
             for key in (0, 10, ROWS - 10):
                 self.check_dependents_follow(document, key + 1, key)
 
+    def filter_and_select(self, document, sheet, last_column, rows, field_index):
+        """Shows only the "nostock" rows of the table and selects them as whole rows."""
+        table = sheet.getCellRangeByPosition(0, 0, last_column, rows)
+        descriptor = table.createFilterDescriptor(True)
+        descriptor.ContainsHeader = True
+        field = TableFilterField()
+        field.Field, field.Operator, field.IsNumeric, field.StringValue = field_index, EQUAL, False, "nostock"
+        descriptor.setFilterFields((field,))
+        table.filter(descriptor)
+        document.CurrentController.select(sheet.getCellRangeByPosition(0, 1, sheet.Columns.Count - 1, rows))
+
+    def test_delete_separate_columns(self):
+        rows, columns, deleted = 30, 12, (2, 4, 6, 7)  # three separate spans of columns
+        with self.ui_test.create_doc_in_start_center("calc") as document:
+            sheet = document.Sheets.getByIndex(0)
+            data = tuple(tuple((c + 1) * 100.0 + r for c in range(columns)) for r in range(rows))
+            sheet.getCellRangeByPosition(0, 0, columns - 1, rows - 1).setDataArray(data)
+            sheet.getCellRangeByPosition(columns, 0, columns, rows - 1).setFormulaArray(tuple(
+                ("=SUM(A%d:L%d)" % (r, r),) for r in range(1, rows + 1)))
+            document.Sheets.insertNewByName("Lookup", 1)
+            lookup = document.Sheets.getByIndex(1)
+            # B1 and D1 read formulas, and no reference of theirs changes when the columns go
+            lookup.getCellRangeByPosition(0, 0, 3, 0).setFormulaArray(
+                (("=SUM($Sheet1.$A$1:$L$%d)" % rows, "=A1*2", "=SUM($Sheet1.$1:$1)", "=C1+1"),))
+            kept = [c for c in range(columns) if c not in deleted]
+            after = tuple(tuple(row[c] for c in kept) for row in data)
+
+            def check(table, last_column):
+                self.assertEqual(table, sheet.getCellRangeByPosition(0, 0, last_column, rows - 1).getDataArray())
+                total, first_row = sum(map(sum, table)), sum(table[0])
+                for r in (0, rows - 1):
+                    self.assertEqual(sum(table[r]), sheet.getCellByPosition(last_column + 1, r).getValue())
+                self.assertEqual(((total, total * 2, first_row * 2, first_row * 2 + 1),),
+                                 lookup.getCellRangeByPosition(0, 0, 3, 0).getDataArray())
+
+            check(data, columns - 1)
+            ranges = document.createInstance("com.sun.star.sheet.SheetCellRanges")
+            for c in deleted:
+                ranges.addRangeAddress(sheet.Columns.getByIndex(c).getRangeAddress(), False)
+            document.CurrentController.select(ranges)
+            self.xUITest.executeCommand(".uno:DeleteColumns")
+            check(after, len(kept) - 1)
+            self.assertEqual("", sheet.getCellByPosition(len(kept) + 1, 0).getString())
+            self.xUITest.executeCommand(".uno:Undo")
+            check(data, columns - 1)
+            self.xUITest.executeCommand(".uno:Redo")
+            check(after, len(kept) - 1)
+            # the formulas still follow their sources
+            sheet.getCellByPosition(0, 0).setValue(data[0][0] + 1000)
+            self.assertEqual(sum(after[0]) + 1000, sheet.getCellByPosition(len(kept), 0).getValue())
+            self.assertEqual((sum(map(sum, after)) + 1000) * 2, lookup.getCellByPosition(1, 0).getValue())
+
+    def test_automatic_calculation_off(self):
+        # Nothing is calculated by the deletion; the next recalculation gives every formula its new result.
+        rows = 300
+        with self.ui_test.create_doc_in_start_center("calc") as document:
+            sheet = document.Sheets.getByIndex(0)
+            sheet.getCellRangeByPosition(0, 0, 1, rows).setDataArray(
+                (("Value", "Reason"),) + tuple((i * 3.0, "nostock" if rejected(i) else "ok") for i in range(rows)))
+            sheet.getCellRangeByPosition(2, 1, 2, rows).setFormulaArray(tuple(
+                ("=A%d*2" % r,) for r in range(2, rows + 2)))
+            document.Sheets.insertNewByName("Lookup", 1)
+            lookup = document.Sheets.getByIndex(1)
+            lookup.getCellRangeByPosition(0, 0, 3, 0).setFormulaArray(
+                (("=SUM($Sheet1.$C$2:$C$%d)" % (rows + 1), "=A1*2", "=SUM($Sheet1.$A:$A)", "=C1+1"),))
+            total = sum(i * 3.0 for i in range(rows))
+            self.assertEqual(((total * 2, total * 4, total, total + 1),),
+                             lookup.getCellRangeByPosition(0, 0, 3, 0).getDataArray())
+            document.enableAutomaticCalculation(False)
+            self.filter_and_select(document, sheet, 1, rows, 1)
+
+            self.xUITest.executeCommand(".uno:DeleteRows")
+            sheet.getCellByPosition(0, 0).getString()  # waits for the command to finish
+
+            self.assertFalse(document.isAutomaticCalculationEnabled())
+            document.calculate()
+            kept = [i for i in range(rows) if not rejected(i)]
+            total = sum(i * 3.0 for i in kept)
+            self.assertEqual(tuple((i * 3.0, "ok", i * 6.0) for i in kept),
+                             sheet.getCellRangeByPosition(0, 1, 2, len(kept)).getDataArray())
+            self.assertEqual(((total * 2, total * 4, total, total + 1),),
+                             lookup.getCellRangeByPosition(0, 0, 3, 0).getDataArray())
+            self.xUITest.executeCommand(".uno:Undo")
+            self.assertFalse(document.isAutomaticCalculationEnabled())
+            document.calculate()
+            total = sum(i * 3.0 for i in range(rows))
+            self.assertEqual(((total * 2, total * 4, total, total + 1),),
+                             lookup.getCellRangeByPosition(0, 0, 3, 0).getDataArray())
+
     def test_saved_file_has_the_new_results_on_other_sheets(self):
         # An .ods file is saved by copying the stored XML of every sheet that did not change since it was loaded.
         # The sheet reading the deleted rows did change, although nobody looked at it before saving.
