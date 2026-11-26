@@ -26,6 +26,7 @@
 #include <vcl/help.hxx>
 #include <vcl/layout.hxx>
 #include <vcl/notebookbar/notebookbar.hxx>
+#include <vcl/rendercontext/AntialiasingFlags.hxx>
 #include <vcl/salnativewidgets.hxx>
 #include <vcl/svapp.hxx>
 #include <vcl/tabctrl.hxx>
@@ -2206,10 +2207,14 @@ sal_uInt16 NotebookbarTabControlBase::m_nHeaderHeight = 0;
 
 namespace {
 
-// The document's name in the tab row: drawn like the tab names, a '~' in it is no mnemonic
+// The document's name in the tab row: drawn like the tab names on a faint pill, so that it does not read as
+// one more tab; a '~' in it is no mnemonic
 class DocumentTitle final : public FixedText
 {
 public:
+    /// Space between the text and each end of the pill
+    static constexpr tools::Long PADDING = 14;
+
     explicit DocumentTitle(vcl::Window* pParent)
         // WB_NOGROUP: a label must not split the tab control's children into two keyboard groups
         : FixedText(pParent, WB_NOLABEL | WB_NOMULTILINE | WB_NOGROUP | WB_CENTER | WB_VCENTER)
@@ -2225,6 +2230,47 @@ public:
     const Color& GetCanonicalTextColor(const StyleSettings& rStyle) const override
     {
         return rStyle.GetTabTextColor();
+    }
+
+    void Paint(vcl::RenderContext& rRenderContext, const tools::Rectangle&) override
+    {
+        const StyleSettings& rStyle = rRenderContext.GetSettings().GetStyleSettings();
+        constexpr tools::Long nInset = 4;
+        constexpr sal_uInt16 nTransparency = 91;
+        tools::Rectangle aPill(Point(), GetOutputSizePixel());
+        aPill.AdjustTop(nInset);
+        aPill.AdjustBottom(-nInset);
+        if (aPill.GetHeight() > 0)
+        {
+            const tools::Long nRadius = aPill.GetHeight() / 2;
+            const tools::Polygon aShape(aPill, nRadius, nRadius);
+            auto popIt = rRenderContext.ScopedPush(vcl::PushFlags::FILLCOLOR | vcl::PushFlags::LINECOLOR);
+            const AntialiasingFlags nOldAA = rRenderContext.GetAntialiasing();
+            rRenderContext.SetAntialiasing(nOldAA | AntialiasingFlags::Enable); // round ends without steps
+            if (rStyle.GetHighContrastMode())
+            {
+                // high contrast allows no faint fill: the pill is an outline
+                rRenderContext.SetLineColor(GetCanonicalTextColor(rStyle));
+                rRenderContext.SetFillColor();
+                rRenderContext.DrawPolygon(aShape);
+            }
+            else
+            {
+                // the text's color, almost transparent: it shows on a light and on a dark tab row alike
+                rRenderContext.SetLineColor();
+                rRenderContext.SetFillColor(GetCanonicalTextColor(rStyle));
+                rRenderContext.DrawTransparent(tools::PolyPolygon(aShape), nTransparency);
+            }
+            rRenderContext.SetAntialiasing(nOldAA);
+        }
+
+        // the text keeps off the round ends, also when the title got less room than it asked for
+        tools::Rectangle aText(Point(), GetOutputSizePixel());
+        aText.AdjustLeft(PADDING);
+        aText.AdjustRight(-PADDING);
+        DrawControlText(rRenderContext, aText, GetText(),
+                        DrawTextFlags::Center | DrawTextFlags::VCenter | DrawTextFlags::EndEllipsis, nullptr,
+                        nullptr);
     }
 };
 
@@ -2348,7 +2394,8 @@ void NotebookbarTabControlBase::ImplPlaceTitle()
     }
 
     // centered on the window like Microsoft 365 does above its ribbon, but kept inside the free space
-    const tools::Long nTitleWidth = std::min(m_pTitle->GetOptimalSize().Width(), nRight - nLeft);
+    const tools::Long nTitleWidth
+        = std::min(m_pTitle->GetOptimalSize().Width() + 2 * DocumentTitle::PADDING, nRight - nLeft);
     const tools::Long nX = std::clamp((GetSizePixel().Width() - nTitleWidth) / 2, nLeft, nRight - nTitleWidth);
     m_pTitle->SetPosSizePixel(Point(nX, aLastTab.Top()), Size(nTitleWidth, aLastTab.GetHeight()));
     m_pTitle->Show();
