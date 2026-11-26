@@ -169,6 +169,12 @@ the per-span path as before. Making all formulas dirty tells none of them, so ev
 repaint of the grid on all sheets (`ScDocShell::PostPaintGridAll`): a conditional format is evaluated when it is
 painted, and reads the new results then.
 
+Test (`testDeleteSeparateRowsRepaintsConditionalFormat` in `sc/qa/unit/tiledrendering/tiledrendering2.cxx`): a cell
+is formatted by a condition on a formula that reads another formula, on a row without formulas above the deleted
+rows. After deleting two separate rows, undoing and redoing, the condition gives the new result and the cell is
+inside what the view is told to paint. Without the repaint the redo step fails; the deletion and the undo already
+reached the cell through other paints.
+
 Test (`sc/qa/uitest/calc_tests/deleteFilteredRows.py`): 20,000 rows with two formula columns and a lookup sheet; it
 filters, deletes the visible rows, then undoes and redoes. After each step it edits cells and checks that formulas
 on the same row, through a range and on the other sheet follow, which is what a lost listener would break. It also
@@ -191,7 +197,6 @@ and the results of formulas reading formulas after remove, undo and redo.
   formulas changed during the pause; `ScDocument::MoveTab` pays the same.
 - Undoing Remove Duplicates is still one action per run of duplicates: 42 s for 5,000 runs on the test document.
   One undo action for the whole removal would need its own undo data.
-- No test checks the repaint of a conditional format after a guarded operation; a UITest cannot see what is painted.
 - The time limits of the tests are wall-clock seconds and can fail on a much slower machine.
 
 ## Not planned yet
