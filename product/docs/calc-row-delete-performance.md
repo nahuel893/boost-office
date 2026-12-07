@@ -189,6 +189,20 @@ rows with automatic calculation off (the next recalculation gives the new result
 saving to `.ods` after a deletion. `removeDuplicatesLarge.py` also covers duplicate columns, the time of the undo
 and the results of formulas reading formulas after remove, undo and redo.
 
+## Proofs
+
+`product/proofs` holds Lean models of the two algorithms with machine-checked proofs (see its README):
+
+- the hash search of Remove Duplicates flags the same records as the old search, provided equal records hash alike;
+  a counterexample shows the condition is needed, which is why `hashValue` gives 0 and -0 one hash;
+- the first record is never a duplicate, so the loop never calls `aDelRanges.back()` on an empty vector, although
+  `nPrevRowDeleted + 1 == nRow` holds at row 0;
+- deleting the ranges of `aDelRanges` in order, with their `nRow - nDeleteCount` start rows, leaves the records that
+  are not duplicates, in order, with and without a header row;
+- deleting the spans of a multi-selection bottom-up leaves the rows that are not marked.
+
+The listening pause is not modelled: it is a protocol of side effects, covered by the tests.
+
 ## Known limits
 
 - A deletion of k spans still makes k reference-only passes: 14.5 s for 309 spans on the big workbook.

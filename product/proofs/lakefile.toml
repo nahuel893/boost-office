@@ -1,0 +1,5 @@
+name = "BoostProofs"
+defaultTargets = ["BoostProofs"]
+
+[[lean_lib]]
+name = "BoostProofs"
