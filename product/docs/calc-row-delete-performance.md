@@ -1,7 +1,7 @@
 # Calc: why deleting filtered rows and Remove Duplicates freeze, and the fixes
 
-Status on 2026-11-26: both fixes are implemented on the branch `fix/delete-rows-one-pass` and measured. They are not
-merged and not in a release yet.
+Status on 2026-12-14: both fixes are merged into `main` (pull request #2) and measured. They are not in a release yet.
+The Lean models of the duplicate search and of the range deletions in `product/proofs` build with Lean v4.36.0.
 
 ## Results with the fixes
 
