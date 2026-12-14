@@ -1275,6 +1275,12 @@ const ScColumn* ScTable::FetchColumn( SCCOL nCol ) const
     return &aCol[nCol];
 }
 
+void ScTable::EndAllListeners( sc::EndListeningContext& rCxt )
+{
+    for (SCCOL i = 0; i < aCol.size(); i++)
+        aCol[i].EndListeningFormulaCells(rCxt, 0, rDocument.MaxRow(), nullptr, nullptr);
+}
+
 void ScTable::StartListeners( sc::StartListeningContext& rCxt, bool bAll )
 {
     std::shared_ptr<const sc::ColumnSet> pColSet = rCxt.getColumnSet();

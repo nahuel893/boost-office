@@ -27,7 +27,11 @@
 #include <editeng/boxitem.hxx>
 
 #include "undo/UndoSheetViewSortData.hxx"
+#include <scopetools.hxx>
+
+#include <functional>
 #include <memory>
+#include <optional>
 
 class ScDocShell;
 class ScOutlineTable;
@@ -100,6 +104,34 @@ private:
 
     void            DoChange ( const bool bUndo );
     void            SetChangeTrack();
+};
+
+/**
+ * Two of these go around a run of undo actions in one undo list: undoing or redoing the list then ends and restarts
+ * the formula listening once, instead of every action of the run doing it for all the formulas it moves. The
+ * row heights are set once too.
+ */
+class ScUndoListeningPause final : public SfxUndoAction
+{
+public:
+    typedef std::optional<sc::ListeningPause> State;
+
+    ScUndoListeningPause(ScDocShell& rDocShell, SCTAB nTab, std::shared_ptr<State> xState, bool bFirst);
+    virtual ~ScUndoListeningPause() override;
+
+    virtual void Undo() override;
+    virtual void Redo() override;
+
+    /// Runs rChanges under one listening pause, and records the pair around the undo actions it adds.
+    static void AddPair(ScDocShell& rDocShell, SCTAB nTab, const std::function<void()>& rChanges);
+
+private:
+    ScDocShell& mrDocShell;
+    SCTAB mnTab; ///< the sheet the run changes
+    std::shared_ptr<State> mxState; ///< shared by the pair: the pause one of them starts and the other ends
+    bool mbFirst; ///< the action before the run: it starts the pause on redo and ends it on undo
+
+    void Switch(bool bStart);
 };
 
 class ScUndoDeleteMulti: public ScMoveUndo

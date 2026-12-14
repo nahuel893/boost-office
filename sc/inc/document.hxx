@@ -2662,6 +2662,8 @@ public:
     HardRecalcState     GetHardRecalcState() const { return eHardRecalcState; }
     void                SetHardRecalcState( HardRecalcState eVal ) { eHardRecalcState = eVal; }
     void                StartAllListeners();
+    /// Every formula cell stops listening. StartAllListeners() is the way back.
+    void                EndAllListeners();
     void                StartNeededListeners();
     void                StartNeededListeners( const std::shared_ptr<const sc::ColumnSet>& rpColSet );
     SC_DLLPUBLIC void   StartAllListeners( const ScRange& rRange );

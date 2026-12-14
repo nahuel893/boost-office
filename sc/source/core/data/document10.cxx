@@ -582,13 +582,31 @@ public:
 
 }
 
+void ScDocument::EndAllListeners()
+{
+    sc::EndListeningContext aCxt(*this);
+    for (const auto& pTab : maTabs)
+    {
+        if (pTab)
+            pTab->EndAllListeners(aCxt);
+    }
+    aCxt.purgeEmptyBroadcasters();
+}
+
 void ScDocument::StartNeededListeners()
 {
+    if (GetNoListening())
+        // Whoever switched listening off starts all the listeners when done.
+        return;
+
     std::for_each(maTabs.begin(), maTabs.end(), StartNeededListenersHandler(*this));
 }
 
 void ScDocument::StartNeededListeners( const std::shared_ptr<const sc::ColumnSet>& rpColSet )
 {
+    if (GetNoListening())
+        return;
+
     std::for_each(maTabs.begin(), maTabs.end(), StartNeededListenersHandler(*this, rpColSet));
 }
 

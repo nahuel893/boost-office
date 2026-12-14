@@ -471,12 +471,18 @@ void ScMoveUndo::BeginUndo()
     EnableDrawAdjust( &rDocShell.GetDocument(), false );
 }
 
-void ScMoveUndo::EndUndo()
+void ScMoveUndo::UndoDrawAndRefs()
 {
     DoSdrUndoAction( pDrawUndo.get(), &rDocShell.GetDocument() );     // must also be called when pointer is null
 
     if (pRefUndoDoc)
         UndoRef();
+}
+
+void ScMoveUndo::EndUndo( bool bDrawAndRefs )
+{
+    if (bDrawAndRefs)
+        UndoDrawAndRefs();
 
     EnableDrawAdjust( &rDocShell.GetDocument(), true );
 

@@ -1121,6 +1121,7 @@ public:
      *             false, only start those that are marked "needs listening".
      */
     void StartListeners( sc::StartListeningContext& rCxt, bool bAll );
+    void EndAllListeners( sc::EndListeningContext& rCxt );
 
     /**
      * Mark formula cells dirty that have the mbPostponedDirty flag set or

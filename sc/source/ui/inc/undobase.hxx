@@ -151,7 +151,10 @@ protected:
     std::unique_ptr<ScRefUndoData>  pRefUndoData;
 
     void            BeginUndo();
-    void            EndUndo();
+    /// The drawing objects and the references of all formulas come back. EndUndo() does it, unless told not to.
+    void            UndoDrawAndRefs();
+    /// @param bDrawAndRefs false when UndoDrawAndRefs() was called before
+    void            EndUndo( bool bDrawAndRefs = true );
 //  void            BeginRedo();
 //  void            EndRedo();
 

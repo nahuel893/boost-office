@@ -11,6 +11,7 @@
 #include <scopetools.hxx>
 #include <document.hxx>
 #include <column.hxx>
+#include <refupdatecontext.hxx>
 
 namespace sc {
 
@@ -23,6 +24,35 @@ AutoCalcSwitch::AutoCalcSwitch(ScDocument& rDoc, bool bAutoCalc) :
 AutoCalcSwitch::~AutoCalcSwitch()
 {
     mrDoc.SetAutoCalc(mbOldValue);
+}
+
+ListeningPause::ListeningPause(ScDocument& rDoc, bool bPause) :
+    mrDoc(rDoc), maAutoCalc(rDoc, bPause ? false : rDoc.GetAutoCalc()),
+    mbActive(bPause && !rDoc.GetNoListening())
+{
+    if (!mbActive)
+        return;
+
+    mrDoc.EndAllListeners();
+    mrDoc.SetNoListening(true);
+}
+
+ListeningPause::~ListeningPause()
+{
+    if (!mbActive)
+        return;
+
+    mrDoc.SetNoListening(false);
+    mrDoc.StartAllListeners();
+
+    // A formula made dirty during the pause told nobody, as nothing listened: the formulas reading it would
+    // keep their old results. Which ones those are is not known anymore, so all are calculated again.
+    sc::SetFormulaDirtyContext aCxt;
+    mrDoc.SetAllFormulasDirty(aCxt);
+
+    // Dirty set this way does not mark the sheets as changed, and an unchanged sheet is saved to .ods by copying
+    // its stored XML, old results included.
+    mrDoc.InvalidateStreamOnSave();
 }
 
 ExpandRefsSwitch::ExpandRefsSwitch(ScDocument& rDoc, bool bExpandRefs) :

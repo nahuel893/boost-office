@@ -26,6 +26,11 @@
 #include <tabvwsh.hxx>
 #include <tools/fldunit.hxx>
 #include <postit.hxx>
+#include <conditio.hxx>
+#include <document.hxx>
+#include <globstr.hrc>
+#include <markdata.hxx>
+#include <scresid.hxx>
 
 using namespace com::sun::star;
 
@@ -346,6 +351,68 @@ CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testFormImageRemoteNotFetched)
     pDevice->SetOutputSizePixel(Size(1024, 768));
     // FIXME: it fails with void DeInitVCL(): Assertion `vcl::Window::IsLOKWindowsEmpty()' failed
     // pModelObj->paintTile(*pDevice, 1024, 768, 0, 0, 15360, 7680);
+}
+
+CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testDeleteSeparateRowsRepaintsConditionalFormat)
+{
+    // D5 is formatted while B2 is above 600. B2 reads A2, and A2 sums the rows that get deleted: no reference of B2
+    // changes, and row 5 holds no formula, so only a repaint of the grid shows the new format.
+    ScModelObj* pModelObj = createDoc("empty.ods");
+    CPPUNIT_ASSERT(pModelObj);
+    ScDocument* pDoc = pModelObj->GetDocument();
+    for (SCROW nRow = 9; nRow <= 39; ++nRow)
+        pDoc->SetValue(ScAddress(0, nRow, 0), 10.0);
+    pDoc->SetString(ScAddress(0, 1, 0), u"=SUM(A10:A40)"_ustr);
+    pDoc->SetString(ScAddress(1, 1, 0), u"=A2*2"_ustr);
+    pDoc->SetString(ScAddress(3, 4, 0), u"label"_ustr);
+
+    auto pFormat = std::make_unique<ScConditionalFormat>(1, *pDoc);
+    pFormat->SetRange(ScRangeList(ScRange(3, 4, 0)));
+    pFormat->AddEntry(new ScCondFormatEntry(ScConditionMode::Direct, u"=$B$2>600"_ustr, u""_ustr, *pDoc,
+                                            ScAddress(3, 4, 0), ScResId(STR_STYLENAME_RESULT)));
+    const ScRangeList aFormatRange(pFormat->GetRange());
+    const sal_uInt32 nKey = pDoc->AddCondFormat(std::move(pFormat), 0);
+    pDoc->AddCondFormatData(aFormatRange, 0, nKey);
+    CPPUNIT_ASSERT_EQUAL(620.0, pDoc->GetValue(ScAddress(1, 1, 0)));
+    CPPUNIT_ASSERT(pDoc->GetCondResult(3, 4, 0));
+
+    ScTestViewCallback aView;
+    Scheduler::ProcessEventsToIdle();
+    const Point aInD5(pDoc->GetColOffset(3, 0) + 100, pDoc->GetRowOffset(4, 0) + 100); // twips
+    auto isD5Repainted = [&aView, &aInD5] {
+        return aView.m_bFullInvalidateTiles
+               || std::any_of(aView.m_aInvalidations.begin(), aView.m_aInvalidations.end(),
+                              [&aInD5](const tools::Rectangle& rRect) { return rRect.Contains(aInD5); });
+    };
+
+    // rows 20 and 30: two separate spans, both below D5
+    ScTabViewShell* pView = dynamic_cast<ScTabViewShell*>(SfxViewShell::Current());
+    CPPUNIT_ASSERT(pView);
+    ScMarkData& rMark = pView->GetViewData().GetMarkData();
+    rMark.SetMultiMarkArea(ScRange(0, 19, 0, pDoc->MaxCol(), 19, 0));
+    rMark.SetMultiMarkArea(ScRange(0, 29, 0, pDoc->MaxCol(), 29, 0));
+    aView.m_bFullInvalidateTiles = false;
+    aView.m_aInvalidations.clear();
+    dispatchCommand(mxComponent, u".uno:DeleteRows"_ustr, {});
+    Scheduler::ProcessEventsToIdle();
+    CPPUNIT_ASSERT_EQUAL(580.0, pDoc->GetValue(ScAddress(1, 1, 0)));
+    CPPUNIT_ASSERT(!pDoc->GetCondResult(3, 4, 0));
+    CPPUNIT_ASSERT_MESSAGE("D5 is not painted again after the deletion", isD5Repainted());
+
+    aView.m_bFullInvalidateTiles = false;
+    aView.m_aInvalidations.clear();
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    Scheduler::ProcessEventsToIdle();
+    CPPUNIT_ASSERT_EQUAL(620.0, pDoc->GetValue(ScAddress(1, 1, 0)));
+    CPPUNIT_ASSERT(pDoc->GetCondResult(3, 4, 0));
+    CPPUNIT_ASSERT_MESSAGE("D5 is not painted again after the undo", isD5Repainted());
+
+    aView.m_bFullInvalidateTiles = false;
+    aView.m_aInvalidations.clear();
+    dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+    Scheduler::ProcessEventsToIdle();
+    CPPUNIT_ASSERT(!pDoc->GetCondResult(3, 4, 0));
+    CPPUNIT_ASSERT_MESSAGE("D5 is not painted again after the redo", isD5Repainted());
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();
