@@ -214,6 +214,7 @@ void ScDocument::AreaBroadcast( const ScHint& rHint )
 
 void ScDocument::DelBroadcastAreasInRange( const ScRange& rRange )
 {
+    ClearQueryIndexes();
     if ( pBASM )
         pBASM->DelBroadcastAreasInRange( rRange );
 }
@@ -600,6 +601,8 @@ void ScDocument::UpdateBroadcastAreas( UpdateRefMode eUpdateRefMode,
         const ScRange& rRange, SCCOL nDx, SCROW nDy, SCTAB nDz
     )
 {
+    // The indexes are kept by their range, which is about to change.
+    ClearQueryIndexes();
     bool bExpandRefsOld = IsExpandRefs();
     if ( eUpdateRefMode == URM_INSDEL && (nDx > 0 || nDy > 0 || nDz > 0) )
         SetExpandRefs(ScModule::get()->GetInputOptions().GetExpandRefs());

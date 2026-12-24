@@ -4122,6 +4122,7 @@ void ScDocument::CheckVectorizationState()
 
 void ScDocument::SetAllFormulasDirty( const sc::SetFormulaDirtyContext& rCxt )
 {
+    ClearQueryIndexes(); // e.g. MoveTab() tells nobody that the sheets changed their numbers
     bool bOldAutoCalc = GetAutoCalc();
     bAutoCalc = false;      // no multiple calculations
     {   // scope for bulk broadcast
