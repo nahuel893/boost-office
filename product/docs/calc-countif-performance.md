@@ -1,6 +1,7 @@
 # Calc: an index for COUNTIF, SUMIF and the *IFS functions
 
-Status on 2026-12-24: implemented on the branch `perf/countifs-sorted-cache` and measured. Not merged.
+Status on 2026-12-25: implemented on the branch `perf/countifs-sorted-cache`, measured, and checked with a real
+workbook. Not merged.
 
 ## The problem
 
@@ -39,6 +40,32 @@ columns or sheets move, since they are kept by address.
 | COUNTIF, range that grows (`A$1:A5`) | 1.0 to 1.1 s | 1.0 s |
 
 The results are the same.
+
+### Real workbook
+
+[Online Retail](https://archive.ics.uci.edu/dataset/352/online+retail) of UCI: an .xlsx with 541,909 sales, whose product
+codes are partly numbers and partly texts, some in both upper and lower case. A report with 407 of its products, one run
+of each, 3 cores:
+
+| Formula, 407 copies | Before | After (makes the index too) |
+|---|---|---|
+| COUNTIF, code | 48.8 s | 1.3 s |
+| SUMIF, code | 62.0 s | 1.0 s |
+| AVERAGEIF, code | 56.8 s | 1.1 s |
+| SUMIFS, code and country | 77.7 s | 1.6 s |
+| SUMIFS, code and price `>` | 55.9 s | 1.5 s |
+| COUNTIFS, code and dates | 60.5 s | 1.3 s |
+| COUNTIF, description | 4.9 s | 0.3 s |
+| COUNTIF, price `>` | 6.4 s | 0.1 s |
+
+With all 4,070 products, each formula takes 0.3 to 4.0 s with the index.
+
+- The 407 products give the same values with and without the index.
+- The 4,070 products give the same values as a calculation in Python from the cells of the file.
+- COUNTIF and SUMIF of 68 products are the same with and without the index after editing 200 codes, deleting 20,001 rows
+  and inserting 100.
+
+This check is not in the repository, as it needs the file and takes minutes.
 
 ## When it is not used
 
