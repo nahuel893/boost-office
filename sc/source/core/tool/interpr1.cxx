@@ -65,6 +65,7 @@
 #include <compiler.hxx>
 #include <externalrefmgr.hxx>
 #include <doubleref.hxx>
+#include <queryindex.hxx>
 #include <queryparam.hxx>
 #include <queryiter.hxx>
 #include <tokenarray.hxx>
@@ -5815,6 +5816,7 @@ void ScInterpreter::IterateParametersIf( ScIterFuncIf eFunc )
         SCROW nRow2 = 0;
         SCTAB nTab2 = 0;
         ScMatrixRef pQueryMatrix;
+        const ScComplexRefData* refData = nullptr;
         switch ( GetStackType() )
         {
             case svRefList :
@@ -5832,6 +5834,7 @@ void ScInterpreter::IterateParametersIf( ScIterFuncIf eFunc )
                 }
                 break;
             case svDoubleRef :
+                refData = GetStackDoubleRef();
                 PopDoubleRef( nCol1, nRow1, nTab1, nCol2, nRow2, nTab2 );
                 break;
             case svSingleRef :
@@ -6016,38 +6019,56 @@ void ScInterpreter::IterateParametersIf( ScIterFuncIf eFunc )
             }
             else
             {
-                ScQueryCellIteratorDirect aCellIter(mrDoc, mrContext, nTab1, rParam, false, false);
-                // Increment Entry.nField in iterator when switching to next column.
-                aCellIter.SetAdvanceQueryParamEntryField( true );
-                if ( aCellIter.GetFirst() )
+                auto aAddCell = [&](SCCOL nCol, SCROW nRow)
                 {
                     if (pSumExtraMatrix)
                     {
-                        do
+                        SCSIZE nC = nCol + nColDiff;
+                        SCSIZE nR = nRow + nRowDiff;
+                        if (pSumExtraMatrix->IsValue( nC, nR))
                         {
-                            SCSIZE nC = aCellIter.GetCol() + nColDiff;
-                            SCSIZE nR = aCellIter.GetRow() + nRowDiff;
-                            if (pSumExtraMatrix->IsValue( nC, nR))
-                            {
-                                fVal = pSumExtraMatrix->GetDouble( nC, nR);
-                                ++fCount;
-                                fSum += fVal;
-                            }
-                        } while ( aCellIter.GetNext() );
+                            fVal = pSumExtraMatrix->GetDouble( nC, nR);
+                            ++fCount;
+                            fSum += fVal;
+                        }
                     }
                     else
                     {
+                        aAdr.SetCol( nCol + nColDiff);
+                        aAdr.SetRow( nRow + nRowDiff);
+                        ScRefCellValue aCell(mrDoc, aAdr);
+                        if (aCell.hasNumeric())
+                        {
+                            fVal = GetCellValue(aAdr, aCell);
+                            ++fCount;
+                            fSum += fVal;
+                        }
+                    }
+                };
+                std::vector<std::shared_ptr<const ScQueryIndex>> aIndexes;
+                if (ScQueryIndex::getIndexes(aIndexes, mrDoc, rParam, nTab1, pMyFormulaCell, refData, mrContext))
+                {
+                    std::vector<SCROW> aRows;
+                    for (const auto& pIndex : aIndexes)
+                    {
+                        aRows.clear();
+                        pIndex->forEachRow(rEntry, [&aRows](SCROW nRow) { aRows.push_back(nRow); });
+                        // The last digits of a sum depend on the order, so add in the order of the rows.
+                        std::sort(aRows.begin(), aRows.end());
+                        for (SCROW nRow : aRows)
+                            aAddCell(pIndex->getCol(), nRow);
+                    }
+                }
+                else
+                {
+                    ScQueryCellIteratorDirect aCellIter(mrDoc, mrContext, nTab1, rParam, false, false);
+                    // Increment Entry.nField in iterator when switching to next column.
+                    aCellIter.SetAdvanceQueryParamEntryField( true );
+                    if ( aCellIter.GetFirst() )
+                    {
                         do
                         {
-                            aAdr.SetCol( aCellIter.GetCol() + nColDiff);
-                            aAdr.SetRow( aCellIter.GetRow() + nRowDiff);
-                            ScRefCellValue aCell(mrDoc, aAdr);
-                            if (aCell.hasNumeric())
-                            {
-                                fVal = GetCellValue(aAdr, aCell);
-                                ++fCount;
-                                fSum += fVal;
-                            }
+                            aAddCell(aCellIter.GetCol(), aCellIter.GetRow());
                         } while ( aCellIter.GetNext() );
                     }
                 }
@@ -6272,7 +6293,13 @@ void ScInterpreter::ScCountIf()
             }
             else
             {
-                if(ScCountIfCellIteratorSortedCache::CanBeUsed(mrDoc, rParam, nTab1, pMyFormulaCell,
+                std::vector<std::shared_ptr<const ScQueryIndex>> aIndexes;
+                if (ScQueryIndex::getIndexes(aIndexes, mrDoc, rParam, nTab1, pMyFormulaCell, refData, mrContext))
+                {
+                    for (const auto& pIndex : aIndexes)
+                        fCount += pIndex->count(rEntry);
+                }
+                else if(ScCountIfCellIteratorSortedCache::CanBeUsed(mrDoc, rParam, nTab1, pMyFormulaCell,
                         refData, mrContext))
                 {
                     ScCountIfCellIteratorSortedCache aCellIter(mrDoc, mrContext, nTab1, rParam, false, false);
@@ -6676,7 +6703,17 @@ void ScInterpreter::IterateParametersIfs( double(*ResultFunc)( const sc::ParamIf
             }
             else
             {
-                if( ScQueryCellIteratorSortedCache::CanBeUsed( mrDoc, rParam, nTab1, pMyFormulaCell,
+                std::vector<std::shared_ptr<const ScQueryIndex>> aIndexes;
+                if (ScQueryIndex::getIndexes(aIndexes, mrDoc, rParam, nTab1, pMyFormulaCell, refData, mrContext))
+                {
+                    for (const auto& pIndex : aIndexes)
+                    {
+                        const size_t nColStart = static_cast<size_t>(pIndex->getCol() + nColDiff) * nDimensionRows;
+                        pIndex->forEachRow(rEntry, [&vConditions, nColStart, nRowDiff](SCROW nRow)
+                            { ++vConditions[nColStart + nRow + nRowDiff]; });
+                    }
+                }
+                else if( ScQueryCellIteratorSortedCache::CanBeUsed( mrDoc, rParam, nTab1, pMyFormulaCell,
                         refData, mrContext ))
                 {
                     ScQueryCellIteratorSortedCache aCellIter(mrDoc, mrContext, nTab1, rParam, false, false);

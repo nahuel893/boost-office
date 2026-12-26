@@ -75,6 +75,7 @@
 #include <listenercalls.hxx>
 #include <recursionhelper.hxx>
 #include <lookupcache.hxx>
+#include <queryindex.hxx>
 #include <rangecache.hxx>
 #include <externalrefmgr.hxx>
 #include <viewdata.hxx>
@@ -163,6 +164,7 @@ ScDocument::ScDocument( ScDocumentMode eMode, ScDocShell* pDocShell ) :
         nInterpreterTableOpLevel(0),
         maInterpreterContext( *this, nullptr ),
         mxScSortedRangeCache(new ScSortedRangeCacheMap),
+        mxQueryIndexes(new ScQueryIndexMap),
         nFormulaTrackCount(0),
         eHardRecalcState(HardRecalcState::OFF),
         nVisibleTab( 0 ),
@@ -1354,11 +1356,68 @@ void ScDocument::RemoveSortedRangeCache( ScSortedRangeCache & rCache )
     OSL_FAIL( "ScDocument::RemoveSortedRangeCache: range not found in hash map");
 }
 
+std::shared_ptr<const ScQueryIndex> ScDocument::GetQueryIndex( const sc::QueryIndexKey& rKey,
+                                                               const ScQueryParam& rParam,
+                                                               ScInterpreterContext& rContext )
+{
+    // As in GetSortedRangeCache(), the threads share the indexes, and mostly only read.
+    {
+        std::shared_lock guard(mScLookupMutex);
+        auto it = mxQueryIndexes->maMap.find(rKey);
+        if (it != mxQueryIndexes->maMap.end() && it->second)
+            return it->second;
+    }
+
+    {
+        // Do not index a range that is asked for only once, e.g. one that INDIRECT() makes for each formula.
+        std::unique_lock guard(mScLookupMutex);
+        if (mxQueryIndexes->maMap.emplace(rKey, nullptr).second)
+            return nullptr;
+    }
+
+    // Not under the lock, as the cells may use indexes themselves. Threads find all cells calculated.
+    if (!IsThreadedGroupCalcInProgress() && !InterpretCellsIfNeeded(rKey.maRange))
+        return nullptr;
+
+    std::unique_lock guard(mScLookupMutex);
+    std::shared_ptr<ScQueryIndex>& rpIndex = mxQueryIndexes->maMap[rKey];
+    if (!rpIndex)
+    {
+        rpIndex = std::make_shared<ScQueryIndex>(*this, rKey, rParam, rContext);
+        StartListeningArea(rKey.maRange, false, rpIndex.get());
+    }
+    return rpIndex;
+}
+
+void ScDocument::RemoveQueryIndex( const sc::QueryIndexKey& rKey )
+{
+    // As in RemoveSortedRangeCache(), cells do not change during a threaded calculation.
+    assert(!IsThreadedGroupCalcInProgress());
+    auto it = mxQueryIndexes->maMap.find(rKey);
+    if (it == mxQueryIndexes->maMap.end())
+        return;
+    std::shared_ptr<ScQueryIndex> pIndex = std::move(it->second);
+    mxQueryIndexes->maMap.erase(it);
+    if (pIndex)
+        EndListeningArea(pIndex->getKey().maRange, false, pIndex.get());
+}
+
+void ScDocument::ClearQueryIndexes()
+{
+    assert(!IsThreadedGroupCalcInProgress());
+    while (!mxQueryIndexes->maMap.empty())
+    {
+        const sc::QueryIndexKey aKey = mxQueryIndexes->maMap.begin()->first;
+        RemoveQueryIndex(aKey);
+    }
+}
+
 void ScDocument::ClearLookupCaches()
 {
     assert(!IsThreadedGroupCalcInProgress());
     GetNonThreadedContext().mxScLookupCache.reset();
     mxScSortedRangeCache->aCacheMap.clear();
+    mxQueryIndexes->maMap.clear();
     // Clear lookup cache in all interpreter-contexts in the (threaded/non-threaded) pools.
     ScInterpreterContextPool::ClearLookupCaches(this);
 }

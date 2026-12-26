@@ -198,6 +198,9 @@ class ScTemporaryChartLock;
 class ScLookupCache;
 class ScSortedRangeCache;
 struct ScSortedRangeCacheMap;
+class ScQueryIndex;
+struct ScQueryIndexMap;
+namespace sc { struct QueryIndexKey; }
 class ScUndoManager;
 class ScFormulaParserPool;
 struct ScClipParam;
@@ -541,6 +544,7 @@ private:
 
     std::shared_mutex mScLookupMutex; // protection for thread-unsafe parts of handling ScLookup
     std::unique_ptr<ScSortedRangeCacheMap> mxScSortedRangeCache; // cache for unsorted lookups
+    std::unique_ptr<ScQueryIndexMap> mxQueryIndexes; // for COUNTIF, SUMIF and the *IFS functions
 
     static const sal_uInt16 nSrcVer;                        // file version (load/save)
     sal_uInt16              nFormulaTrackCount;
@@ -1619,6 +1623,13 @@ public:
                         not use elsewhere! */
     void            RemoveLookupCache( ScLookupCache & rCache );
     void            RemoveSortedRangeCache( ScSortedRangeCache & rCache );
+                    /** The index of a range of one column. Null if there is none to use: the first time
+                        a range is asked for, or if its cells cannot be calculated now. */
+    std::shared_ptr<const ScQueryIndex> GetQueryIndex( const sc::QueryIndexKey& rKey, const ScQueryParam& rParam,
+                                                       ScInterpreterContext& rContext );
+    void            RemoveQueryIndex( const sc::QueryIndexKey& rKey );
+                    /** Before cells move, or listeners end, without the indexes being told. */
+    void            ClearQueryIndexes();
                     /** Zap all caches. */
     void            ClearLookupCaches();
 
